@@ -8,6 +8,7 @@ import {
   Credit, 
   CreditPayment,
   StaffPayout, 
+  StaffMember,
   MaintenanceOrder, 
   DailyCaisseClosure, 
   Supplier, 
@@ -50,6 +51,7 @@ export interface AppNavigationProps {
   credits: Credit[];
   creditPayments: CreditPayment[];
   staffPayouts: StaffPayout[];
+  staffMembers?: StaffMember[];
   maintenanceOrders: MaintenanceOrder[];
   caisseClosures: DailyCaisseClosure[];
   suppliers: Supplier[];
@@ -114,6 +116,8 @@ export interface AppNavigationProps {
   onDeleteSeamstress: (id: string) => void;
   onAddSeamstressPayment?: (payment: SeamstressPayment) => void;
   onDeleteSeamstressPayment?: (id: string) => void;
+  onSettleSeamstressInvoice?: (invoice: Expense, payment: { amount: number; date: string; fundSource: FundSource; note?: string }) => void;
+  onDeleteCreditPayment?: (id: string) => void;
   partnersFocus?: { tab: 'suppliers' | 'seamstresses'; requestId: number };
   onOpenSeamstressAccounts?: () => void;
 
@@ -148,6 +152,7 @@ export const AppNavigation: React.FC<AppNavigationProps> = memo(({
   credits,
   creditPayments,
   staffPayouts,
+  staffMembers = [],
   maintenanceOrders,
   caisseClosures,
   suppliers,
@@ -206,6 +211,8 @@ export const AppNavigation: React.FC<AppNavigationProps> = memo(({
   onDeleteSeamstress,
   onAddSeamstressPayment,
   onDeleteSeamstressPayment,
+  onSettleSeamstressInvoice,
+  onDeleteCreditPayment,
   seamstressPayments,
   inventoryAggregate,
   isInventoryAggregatePartial,
@@ -464,6 +471,7 @@ export const AppNavigation: React.FC<AppNavigationProps> = memo(({
           credits={credits}
           creditPayments={creditPayments}
           staffPayouts={staffPayouts}
+          staffMembers={staffMembers}
           maintenanceOrders={maintenanceOrders}
           caisseClosures={caisseClosures}
           suppliers={suppliers}
@@ -533,6 +541,8 @@ export const AppNavigation: React.FC<AppNavigationProps> = memo(({
           onDeleteSeamstress={onDeleteSeamstress}
           onAddSeamstressPayment={onAddSeamstressPayment}
           onDeleteSeamstressPayment={onDeleteSeamstressPayment}
+          onSettleSeamstressInvoice={onSettleSeamstressInvoice}
+          onDeleteCreditPayment={onDeleteCreditPayment}
           partnersFocus={partnersFocus}
           onOpenSeamstressAccounts={onOpenSeamstressAccounts}
         />

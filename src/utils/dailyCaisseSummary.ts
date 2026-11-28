@@ -42,6 +42,7 @@ export interface DailyCaisseSummary {
   dateCreditPaymentsCount: number;
   dateStaffPayouts: StaffPayout[];
   dateStaffPayoutsPaid: number;
+  dateStaffPayoutsGeneral: number;
   dateSeamstressPayments: SeamstressPayment[];
   dateSeamstressPaymentsPaid: number;
   dateSeamstressPaymentsGeneral: number;
@@ -218,13 +219,18 @@ export function summarizeDailyCaisse({
     }
   }
 
-  const dateStaffPayouts = staffPayouts.filter(
-    payout => payout.date?.startsWith(date),
-  );
-  const dateStaffPayoutsPaid = dateStaffPayouts.reduce(
-    (total, payout) => total + toAmount(payout.amount),
-    0,
-  );
+  const dateStaffPayouts: StaffPayout[] = [];
+  let dateStaffPayoutsPaid = 0;
+  let dateStaffPayoutsGeneral = 0;
+  for (const payout of staffPayouts) {
+    if (toDateKey(payout.date) !== date) continue;
+    dateStaffPayouts.push(payout);
+    if (payout.fundSource === 'general') {
+      dateStaffPayoutsGeneral += toAmount(payout.amount);
+    } else {
+      dateStaffPayoutsPaid += toAmount(payout.amount);
+    }
+  }
 
   // دفعات أتعاب الخياطات: من الدرج تُخصم من صندوق اليوم، ومن الخزينة تُظهر خارج الدرج
   const dateSeamstressPayments: SeamstressPayment[] = [];
@@ -274,6 +280,7 @@ export function summarizeDailyCaisse({
     dateCreditPaymentsCount: creditPayments.count,
     dateStaffPayouts,
     dateStaffPayoutsPaid,
+    dateStaffPayoutsGeneral,
     dateSeamstressPayments,
     dateSeamstressPaymentsPaid,
     dateSeamstressPaymentsGeneral,

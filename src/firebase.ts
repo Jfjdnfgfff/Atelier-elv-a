@@ -303,6 +303,15 @@ export function areArraysEqual<T extends { id?: string; updatedAt?: string | num
     if (itemA.thumbUrl !== itemB.thumbUrl) return false;
     if (itemA.stock !== itemB.stock) return false;
     if (itemA.status !== itemB.status) return false;
+    if (itemA.amount !== itemB.amount) return false;
+    if (itemA.paidAmount !== itemB.paidAmount) return false;
+    if (itemA.creditAmount !== itemB.creditAmount) return false;
+    if (itemA.date !== itemB.date) return false;
+    if (itemA.startDate !== itemB.startDate) return false;
+    if (itemA.expectedReturnDate !== itemB.expectedReturnDate) return false;
+    if (itemA.paymentDate !== itemB.paymentDate) return false;
+    if (itemA.handoverPaymentDate !== itemB.handoverPaymentDate) return false;
+    if (itemA.fundSource !== itemB.fundSource) return false;
   }
 
   return true;

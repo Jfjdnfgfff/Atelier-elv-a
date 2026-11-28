@@ -1,10 +1,12 @@
 import React, { useState, useMemo, useEffect } from 'react';
-import { Expense, Supplier, Credit, FundSource } from '../types';
+import { Expense, Supplier, Credit, FundSource, StaffPayout, StaffMember, Seamstress, SeamstressPayment } from '../types';
 import { LettersInput, NumbersInput } from './Shared';
 import { sanitizeName, sanitizePhone, sanitizeText } from '../utils/security';
 import { downloadElementAsPng } from '../utils/pngDownload';
 import { openPrintInterface } from '../utils/printInterface';
 import { FundSourcePicker } from './FundSourcePicker';
+import { buildUnifiedExpensesSummary } from '../utils/expensesFeed';
+import { matchesPersonQuery } from '../utils/personSearch';
 import {
   Building2,
   Receipt,
@@ -35,17 +37,27 @@ import {
   Tag,
   Filter,
   Wallet,
-  Landmark
+  Landmark,
+  Users
 } from 'lucide-react';
 
 interface ExpensesViewProps {
   expenses: Expense[];
   suppliers?: Supplier[];
   credits?: Credit[];
+  staffPayouts?: StaffPayout[];
+  staffMembers?: StaffMember[];
+  seamstresses?: Seamstress[];
+  seamstressPayments?: SeamstressPayment[];
   onAddExpense: (exp: any) => void;
   onDeleteExpense: (id: string) => void;
   onSettleSupplierCredit?: (expenseId: string, paidNow: number) => void;
   onAddSupplier?: (sup: Supplier) => void;
+  onDeleteStaffPayout?: (id: string) => void;
+  onDeleteSeamstressPayment?: (id: string) => void;
+  onDeleteCreditPayment?: (id: string) => void;
+  onOpenStaffPayoutsModal?: () => void;
+  onOpenSeamstressAccounts?: () => void;
   /** الرصيد المتوفر حالياً في الصندوق العام (الخزينة) */
   generalFundBalance?: number;
 }
@@ -54,15 +66,24 @@ export const ExpensesView: React.FC<ExpensesViewProps> = React.memo(({
   expenses,
   suppliers = [],
   credits = [],
+  staffPayouts = [],
+  staffMembers = [],
+  seamstresses = [],
+  seamstressPayments = [],
   onAddExpense,
   onDeleteExpense,
   onSettleSupplierCredit,
   onAddSupplier,
+  onDeleteStaffPayout,
+  onDeleteSeamstressPayment,
+  onDeleteCreditPayment,
+  onOpenStaffPayoutsModal,
+  onOpenSeamstressAccounts,
   generalFundBalance = 0
 }) => {
   // Mode: 'supplier' (خلاص وشراء من المورد) vs 'general' (مصاريف عامة وتجهيزات)
   const [activeFormTab, setActiveFormTab] = useState<'supplier' | 'general'>('supplier');
-  const [filterTab, setFilterTab] = useState<'all' | 'suppliers' | 'general' | 'has_credit'>('all');
+  const [filterTab, setFilterTab] = useState<'all' | 'staff' | 'seamstresses' | 'suppliers' | 'general' | 'has_credit'>('all');
   const [selectedCategoryFilter, setSelectedCategoryFilter] = useState<string>('all');
   const [search, setSearch] = useState('');
 
@@ -162,7 +183,7 @@ export const ExpensesView: React.FC<ExpensesViewProps> = React.memo(({
       amount: Number(generalAmount),
       category: generalCategory,
       periodNote: generalPeriodNote ? generalPeriodNote.trim() : undefined,
-      date: new Date(generalDate).toISOString(),
+      date: generalDate,
       isSupplierPurchase: false,
       fundSource: generalFundSource
     });
@@ -209,7 +230,7 @@ export const ExpensesView: React.FC<ExpensesViewProps> = React.memo(({
       category: 'خلاص وشراء سلعة من المورد',
       desc: `شراء من المورد (${finalSupplierName}): ${goodsDescription.trim()}`,
       amount: paidVal, // Actual cash spent now
-      date: new Date(supplierDate).toISOString(),
+      date: supplierDate,
       fundSource: supplierFundSource,
       isSupplierPurchase: true,
       supplierName: finalSupplierName,
@@ -250,60 +271,82 @@ export const ExpensesView: React.FC<ExpensesViewProps> = React.memo(({
     setSettleAmount('');
   };
 
-  // Calculations for stats
-  const supplierExpenses = expenses.filter(e => e.isSupplierPurchase);
-  const generalExpensesList = expenses.filter(e => !e.isSupplierPurchase);
+  // ملخص موحّد يشمل مصاريف المحل، مشتريات الموردين، دفعات العمال، ودفعات الخياطات دون أي ازدواج
+  const {
+    entries: unifiedEntries,
+    supplierExpenses,
+    generalExpenses: generalExpensesList,
+    seamstressRecordedPayments,
+    totalPaidSupplier,
+    totalSupplierDebts,
+    totalPaidGeneral,
+    totalStaffPayouts,
+    totalSeamstressPaid,
+    totalCashOut,
+    rentTotal,
+    billsTotal,
+    salariesTotal,
+    pressingPackagingTotal,
+  } = useMemo(
+    () =>
+      buildUnifiedExpensesSummary({
+        expenses,
+        credits,
+        staffPayouts,
+        staffMembers,
+        suppliers,
+        seamstresses,
+        seamstressPayments,
+      }),
+    [expenses, credits, staffPayouts, staffMembers, suppliers, seamstresses, seamstressPayments]
+  );
 
-  const totalPaidSupplier = supplierExpenses.reduce((s, e) => s + (e.paidAmount !== undefined ? e.paidAmount : e.amount), 0);
-  const totalPaidGeneral = generalExpensesList.reduce((s, e) => s + Number(e.amount), 0);
-  const totalCashOut = totalPaidSupplier + totalPaidGeneral;
-  
-  // Total outstanding supplier debt from expenses
-  const totalSupplierDebts = supplierExpenses.reduce((s, e) => s + (e.creditAmount || 0), 0);
+  const staffEntriesCount = useMemo(
+    () => unifiedEntries.filter(e => e.entryType === 'staff_payout').length,
+    [unifiedEntries]
+  );
+  const seamstressEntriesCount = useMemo(
+    () => unifiedEntries.filter(e => e.entryType === 'seamstress_payment').length,
+    [unifiedEntries]
+  );
 
-  // Detailed Expense Breakdown
-  const rentTotal = generalExpensesList
-    .filter(e => e.category?.includes('كراء') || e.category?.includes('إيجار'))
-    .reduce((s, e) => s + Number(e.amount), 0);
-
-  const billsTotal = generalExpensesList
-    .filter(e => e.category?.includes('كهرباء') || e.category?.includes('ماء') || e.category?.includes('إنترنت') || e.category?.includes('فواتير'))
-    .reduce((s, e) => s + Number(e.amount), 0);
-
-  const salariesTotal = generalExpensesList
-    .filter(e => e.category?.includes('أجور') || e.category?.includes('رواتب'))
-    .reduce((s, e) => s + Number(e.amount), 0);
-
-  const pressingPackagingTotal = generalExpensesList
-    .filter(e => e.category?.includes('غسيل') || e.category?.includes('تنظيف') || e.category?.includes('تغليف') || e.category?.includes('أكياس'))
-    .reduce((s, e) => s + Number(e.amount), 0);
-
-  // Filtered List
-  const filteredExpenses = expenses.filter(exp => {
-    if (filterTab === 'suppliers' && !exp.isSupplierPurchase) return false;
-    if (filterTab === 'general' && exp.isSupplierPurchase) return false;
-    if (filterTab === 'has_credit' && (!exp.isSupplierPurchase || (exp.creditAmount || 0) <= 0)) return false;
-
-    if (selectedCategoryFilter !== 'all') {
-      if (exp.isSupplierPurchase) {
-        if (selectedCategoryFilter !== 'مشتريات موردين') return false;
-      } else {
-        if (exp.category !== selectedCategoryFilter) return false;
+  // Filtered Unified List
+  const filteredEntries = useMemo(() => {
+    return unifiedEntries.filter(item => {
+      if (filterTab === 'staff' && item.entryType !== 'staff_payout') return false;
+      if (filterTab === 'seamstresses' && item.entryType !== 'seamstress_payment') return false;
+      if (filterTab === 'suppliers' && !(item.entryType === 'expense' && item.expense?.isSupplierPurchase)) return false;
+      if (filterTab === 'general' && !(item.entryType === 'expense' && !item.expense?.isSupplierPurchase)) return false;
+      if (
+        filterTab === 'has_credit' &&
+        !(item.entryType === 'expense' && item.expense?.isSupplierPurchase && (item.expense.creditAmount || 0) > 0)
+      ) {
+        return false;
       }
-    }
 
-    if (search.trim()) {
-      const q = search.toLowerCase();
-      const matchDesc = exp.desc?.toLowerCase().includes(q);
-      const matchCat = exp.category?.toLowerCase().includes(q);
-      const matchSup = exp.supplierName?.toLowerCase().includes(q);
-      const matchGoods = exp.goodsDescription?.toLowerCase().includes(q);
-      const matchInvoice = exp.invoiceNumber?.toLowerCase().includes(q);
-      const matchPeriod = exp.periodNote?.toLowerCase().includes(q);
-      return matchDesc || matchCat || matchSup || matchGoods || matchInvoice || matchPeriod;
-    }
-    return true;
-  });
+      if (selectedCategoryFilter !== 'all') {
+        if (selectedCategoryFilter === 'دفعات وأتعاب الخياطات') {
+          if (item.entryType !== 'seamstress_payment') return false;
+        } else if (selectedCategoryFilter === 'أجور ورواتب العمال ومساعدين') {
+          if (item.entryType !== 'staff_payout' && item.category !== selectedCategoryFilter) return false;
+        } else if (selectedCategoryFilter === 'مشتريات موردين') {
+          if (!(item.entryType === 'expense' && item.expense?.isSupplierPurchase)) return false;
+        } else {
+          if (item.entryType !== 'expense' || item.expense?.isSupplierPurchase || item.category !== selectedCategoryFilter) {
+            return false;
+          }
+        }
+      }
+
+      if (search.trim()) {
+        return matchesPersonQuery(search, {
+          names: [item.searchText],
+          phones: [item.phone],
+        });
+      }
+      return true;
+    });
+  }, [unifiedEntries, filterTab, selectedCategoryFilter, search]);
 
   const [currentPage, setCurrentPage] = useState(1);
   const PAGE_SIZE = 20;
@@ -312,11 +355,11 @@ export const ExpensesView: React.FC<ExpensesViewProps> = React.memo(({
     setCurrentPage(1);
   }, [filterTab, selectedCategoryFilter, search]);
 
-  const totalPages = Math.max(1, Math.ceil(filteredExpenses.length / PAGE_SIZE));
-  const paginatedExpenses = useMemo(() => {
+  const totalPages = Math.max(1, Math.ceil(filteredEntries.length / PAGE_SIZE));
+  const paginatedEntries = useMemo(() => {
     const start = (currentPage - 1) * PAGE_SIZE;
-    return filteredExpenses.slice(start, start + PAGE_SIZE);
-  }, [filteredExpenses, currentPage]);
+    return filteredEntries.slice(start, start + PAGE_SIZE);
+  }, [filteredEntries, currentPage]);
 
   return (
     <div className="space-y-6 p-3 sm:p-6" dir="rtl">
@@ -324,17 +367,37 @@ export const ExpensesView: React.FC<ExpensesViewProps> = React.memo(({
         <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-3">
           <div>
             <h2 className="text-xl font-bold text-blue-600 flex items-center gap-2">
-              <span>مصاريف البوتيك وخلاص الموردين</span>
+              <span>مصاريف البوتيك، الموردين، العمال والخياطات</span>
               <span className="text-xs bg-slate-100 text-slate-700 px-3 py-1 rounded-xl font-bold">
-                {expenses.length} عملية
+                {unifiedEntries.length} عملية
               </span>
             </h2>
             <p className="text-xs text-slate-500 font-normal mt-0.5">
-              إدارة فواتير السلعة، خلاص الموردين كاش أو كريدي، مصاريف التنظيف، الكراء والتغليف.
+              كل دفعة للعمال أو الخياطات، فواتير السلعة والموردين، ومصاريف المحل تظهر هنا تلقائياً مع مصدر الدفع والتاريخ.
             </p>
           </div>
 
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
+            {onOpenStaffPayoutsModal && (
+              <button
+                type="button"
+                onClick={onOpenStaffPayoutsModal}
+                className="px-3 py-2 rounded-xl text-xs font-bold transition-all flex items-center gap-1.5 bg-emerald-50 text-emerald-800 border border-emerald-200 hover:bg-emerald-100"
+              >
+                <Users className="w-3.5 h-3.5" />
+                <span>صرف للعمال</span>
+              </button>
+            )}
+            {onOpenSeamstressAccounts && (
+              <button
+                type="button"
+                onClick={onOpenSeamstressAccounts}
+                className="px-3 py-2 rounded-xl text-xs font-bold transition-all flex items-center gap-1.5 bg-teal-50 text-teal-800 border border-teal-200 hover:bg-teal-100"
+              >
+                <Scissors className="w-3.5 h-3.5" />
+                <span>دفعات الخياطات</span>
+              </button>
+            )}
             <button
               onClick={() => setActiveFormTab('supplier')}
               className={`px-3.5 py-2 rounded-xl text-xs font-bold transition-all flex items-center gap-1.5 ${
@@ -396,7 +459,7 @@ export const ExpensesView: React.FC<ExpensesViewProps> = React.memo(({
           </div>
         </div>
 
-        <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 pt-2 border-t border-slate-100 text-xs">
+        <div className="grid grid-cols-2 sm:grid-cols-5 gap-2 pt-2 border-t border-slate-100 text-xs">
           <div className="bg-indigo-50/70 border border-indigo-100 p-2.5 rounded-xl">
             <span className="text-indigo-800 text-[11px] font-bold block flex items-center gap-1">
               <Building2 className="w-3.5 h-3.5 text-indigo-600" />
@@ -419,11 +482,21 @@ export const ExpensesView: React.FC<ExpensesViewProps> = React.memo(({
 
           <div className="bg-emerald-50/70 border border-emerald-100 p-2.5 rounded-xl">
             <span className="text-emerald-800 text-[11px] font-bold block flex items-center gap-1">
-              <Receipt className="w-3.5 h-3.5 text-emerald-600" />
-              <span>أجور ورواتب العمال</span>
+              <Users className="w-3.5 h-3.5 text-emerald-600" />
+              <span>أجور ودفعات العمال</span>
             </span>
             <span className="text-sm font-bold font-mono text-emerald-950 block mt-1">
               {salariesTotal.toLocaleString()} دج
+            </span>
+          </div>
+
+          <div className="bg-teal-50/70 border border-teal-100 p-2.5 rounded-xl">
+            <span className="text-teal-800 text-[11px] font-bold block flex items-center gap-1">
+              <Scissors className="w-3.5 h-3.5 text-teal-600" />
+              <span>دفعات وأتعاب الخياطات</span>
+            </span>
+            <span className="text-sm font-bold font-mono text-teal-950 block mt-1">
+              {totalSeamstressPaid.toLocaleString()} دج
             </span>
           </div>
 
@@ -817,8 +890,8 @@ export const ExpensesView: React.FC<ExpensesViewProps> = React.memo(({
       <div className="bg-white rounded-2xl p-4 sm:p-5 border border-slate-200/80 shadow-2xs space-y-4">
         <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-3">
           <div>
-            <h3 className="font-bold text-slate-900 text-sm sm:text-base">سجل المصاريف ومشتريات الموردين</h3>
-            <p className="text-xs text-slate-500 font-normal">تتبع كافة المدفوعات، تفاصيل السلع المشتراة، والكريدي المتبقي.</p>
+            <h3 className="font-bold text-slate-900 text-sm sm:text-base">سجل المصاريف، دفعات العمال، الخياطات والموردين</h3>
+            <p className="text-xs text-slate-500 font-normal">تتبع كافة المدفوعات الصادرة من صندوق اليوم أو الصندوق العام بدقة.</p>
           </div>
 
           <div className="flex flex-wrap items-center gap-1.5">
@@ -828,7 +901,25 @@ export const ExpensesView: React.FC<ExpensesViewProps> = React.memo(({
                 filterTab === 'all' ? 'bg-slate-900 text-white font-bold shadow-xs' : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
               }`}
             >
-              الكل ({expenses.length})
+              الكل ({unifiedEntries.length})
+            </button>
+            <button
+              onClick={() => setFilterTab('staff')}
+              className={`px-3 py-1.5 rounded-lg text-xs font-medium transition-all flex items-center gap-1.5 ${
+                filterTab === 'staff' ? 'bg-emerald-700 text-white font-bold shadow-xs' : 'bg-emerald-50 text-emerald-800 hover:bg-emerald-100 border border-emerald-200/70'
+              }`}
+            >
+              <Users className="w-3.5 h-3.5" />
+              <span>دفعات العمال ({staffEntriesCount})</span>
+            </button>
+            <button
+              onClick={() => setFilterTab('seamstresses')}
+              className={`px-3 py-1.5 rounded-lg text-xs font-medium transition-all flex items-center gap-1.5 ${
+                filterTab === 'seamstresses' ? 'bg-teal-700 text-white font-bold shadow-xs' : 'bg-teal-50 text-teal-800 hover:bg-teal-100 border border-teal-200/70'
+              }`}
+            >
+              <Scissors className="w-3.5 h-3.5" />
+              <span>دفعات الخياطات ({seamstressEntriesCount})</span>
             </button>
             <button
               onClick={() => setFilterTab('suppliers')}
@@ -866,7 +957,7 @@ export const ExpensesView: React.FC<ExpensesViewProps> = React.memo(({
               type="text"
               value={search}
               onChange={(e) => setSearch(e.target.value)}
-              placeholder="بحث باسم المورد، السلعة المشتراة، رقم الفاتورة، أو بيان المصروف..."
+              placeholder="بحث بالاسم أو برقم الهاتف (عامل، خياطة، مورد)، السلعة، أو بيان المصروف..."
               className="w-full bg-slate-50 border border-slate-200 rounded-xl px-3.5 py-2 text-xs font-normal text-slate-900 placeholder:text-slate-400 focus:bg-white focus:outline-none focus:border-slate-400"
             />
           </div>
@@ -878,6 +969,8 @@ export const ExpensesView: React.FC<ExpensesViewProps> = React.memo(({
               className="w-full bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 text-xs font-medium text-slate-800 focus:bg-white focus:outline-none focus:border-slate-400"
             >
               <option value="all">جميع التصنيفات والمصاريف</option>
+              <option value="دفعات وأتعاب الخياطات">دفعات وأتعاب الخياطات</option>
+              <option value="مشتريات موردين">مشتريات موردين</option>
               {generalCategories.map(cat => (
                 <option key={cat} value={cat}>{cat}</option>
               ))}
@@ -885,14 +978,186 @@ export const ExpensesView: React.FC<ExpensesViewProps> = React.memo(({
           </div>
         </div>
 
-        {filteredExpenses.length === 0 ? (
+        {filteredEntries.length === 0 ? (
           <div className="text-center py-10 text-slate-400">
             <Receipt className="w-8 h-8 mx-auto mb-2 text-slate-300" />
-            <p className="text-xs font-medium">لا توجد أي مصاريف أو فواتير مطابقة للبحث.</p>
+            <p className="text-xs font-medium">لا توجد أي مصاريف أو دفعات مطابقة للبحث.</p>
           </div>
         ) : (
           <div className="space-y-3">
-            {paginatedExpenses.map(exp => {
+            {paginatedEntries.map(entry => {
+              if (entry.entryType === 'staff_payout' && entry.staffPayout) {
+                const p = entry.staffPayout;
+                return (
+                  <div
+                    key={entry.id}
+                    className="p-4 rounded-2xl border border-emerald-200/80 bg-emerald-50/20 transition-all hover:border-emerald-300"
+                  >
+                    <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-3">
+                      <div className="space-y-1.5 flex-1">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="bg-emerald-100/80 text-emerald-900 border border-emerald-200 text-[10px] font-bold px-2 py-0.5 rounded-md flex items-center gap-1">
+                            <Users className="w-3 h-3 text-emerald-700" />
+                            <span>دفعة عامل/ة:</span>
+                            <span>{p.name}</span>
+                          </span>
+                          {entry.phone && (
+                            <span className="bg-white text-slate-600 border border-slate-200 text-[10px] font-mono px-2 py-0.5 rounded-md flex items-center gap-1" dir="ltr">
+                              <Phone className="w-2.5 h-2.5 text-slate-400" />
+                              <span>{entry.phone}</span>
+                            </span>
+                          )}
+                          <span className="bg-white text-slate-700 border border-slate-200 text-[10px] font-semibold px-2 py-0.5 rounded-md">
+                            {p.type || 'راتب شهري'}
+                          </span>
+                          <span className="text-[10px] text-slate-500 font-mono flex items-center gap-1">
+                            <Calendar className="w-3 h-3 text-slate-400" />
+                            <span>{entry.date}</span>
+                          </span>
+                          <span
+                            className={`text-[10px] font-bold px-2 py-0.5 rounded-md border flex items-center gap-1 ${
+                              entry.fundSource === 'general'
+                                ? 'bg-indigo-50 text-indigo-700 border-indigo-200'
+                                : 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                            }`}
+                          >
+                            {entry.fundSource === 'general'
+                              ? <><Landmark className="w-3 h-3" /><span>من الصندوق العام</span></>
+                              : <><Wallet className="w-3 h-3" /><span>من صندوق اليوم</span></>}
+                          </span>
+                        </div>
+
+                        <div className="text-xs font-medium text-slate-800 mt-1 flex flex-wrap items-center gap-2">
+                          <span>صرف {p.type || 'راتب'} للعامل/ة <strong>{p.name}</strong></span>
+                          {p.absenceDeduction ? (
+                            <span className="text-[10px] bg-white px-2 py-0.5 rounded border border-slate-200 text-slate-600">
+                              خصم غياب: -{p.absenceDeduction.toLocaleString()} دج
+                            </span>
+                          ) : null}
+                          {p.advancesDeduction ? (
+                            <span className="text-[10px] bg-white px-2 py-0.5 rounded border border-slate-200 text-slate-600">
+                              خصم تسبيق: -{p.advancesDeduction.toLocaleString()} دج
+                            </span>
+                          ) : null}
+                          {p.bonus ? (
+                            <span className="text-[10px] bg-white px-2 py-0.5 rounded border border-emerald-200 text-emerald-700">
+                              مكافأة: +{p.bonus.toLocaleString()} دج
+                            </span>
+                          ) : null}
+                          {p.notes && (
+                            <span className="text-[11px] text-slate-500">• {p.notes}</span>
+                          )}
+                        </div>
+                      </div>
+
+                      <div className="flex items-center gap-3 w-full sm:w-auto justify-between sm:justify-end border-t sm:border-t-0 pt-2 sm:pt-0 border-emerald-100">
+                        <span className="text-sm font-bold text-slate-900 font-mono">
+                          {entry.amount.toLocaleString()} دج
+                        </span>
+                        {onDeleteStaffPayout && (
+                          <button
+                            onClick={() => {
+                              if (window.confirm(`هل تريد حذف دفعة العامل (${p.name}) بقيمة ${entry.amount.toLocaleString()} دج؟`)) {
+                                onDeleteStaffPayout(p.id);
+                              }
+                            }}
+                            className="p-1.5 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 transition-colors"
+                            title="حذف دفعة العامل"
+                          >
+                            <Trash2 className="w-4 h-4" />
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  </div>
+                );
+              }
+
+              if (entry.entryType === 'seamstress_payment' && entry.seamstressPayment) {
+                const rec = entry.seamstressPayment;
+                const kindLabel =
+                  rec.kind === 'credit_settlement'
+                    ? 'تسديد دين فاتورة'
+                    : rec.kind === 'invoice_initial'
+                    ? 'دفعة فاتورة خياطة'
+                    : 'دفعة مستقلة';
+
+                return (
+                  <div
+                    key={entry.id}
+                    className="p-4 rounded-2xl border border-teal-200/80 bg-teal-50/20 transition-all hover:border-teal-300"
+                  >
+                    <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-3">
+                      <div className="space-y-1.5 flex-1">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="bg-teal-100/80 text-teal-900 border border-teal-200 text-[10px] font-bold px-2 py-0.5 rounded-md flex items-center gap-1">
+                            <Scissors className="w-3 h-3 text-teal-700" />
+                            <span>دفعة خياطة:</span>
+                            <span>{rec.seamstressName}</span>
+                          </span>
+                          <span className="bg-white text-teal-800 border border-teal-200 text-[10px] font-semibold px-2 py-0.5 rounded-md">
+                            {kindLabel}
+                          </span>
+                          <span className="text-[10px] text-slate-500 font-mono flex items-center gap-1">
+                            <Calendar className="w-3 h-3 text-slate-400" />
+                            <span>{entry.date}</span>
+                          </span>
+                          <span
+                            className={`text-[10px] font-bold px-2 py-0.5 rounded-md border flex items-center gap-1 ${
+                              entry.fundSource === 'general'
+                                ? 'bg-indigo-50 text-indigo-700 border-indigo-200'
+                                : 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                            }`}
+                          >
+                            {entry.fundSource === 'general'
+                              ? <><Landmark className="w-3 h-3" /><span>من الصندوق العام</span></>
+                              : <><Wallet className="w-3 h-3" /><span>من صندوق اليوم</span></>}
+                          </span>
+                        </div>
+
+                        <div className="text-xs font-medium text-slate-800 mt-1">
+                          {rec.note || `دفعة مسددة للخياطة ${rec.seamstressName}`}
+                        </div>
+                      </div>
+
+                      <div className="flex items-center gap-3 w-full sm:w-auto justify-between sm:justify-end border-t sm:border-t-0 pt-2 sm:pt-0 border-teal-100">
+                        <span className="text-sm font-bold text-slate-900 font-mono">
+                          {entry.amount.toLocaleString()} دج
+                        </span>
+                        {rec.kind === 'standalone' && rec.sourcePaymentId && onDeleteSeamstressPayment && (
+                          <button
+                            onClick={() => onDeleteSeamstressPayment(rec.sourcePaymentId!)}
+                            className="p-1.5 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 transition-colors"
+                            title="حذف الدفعة المستقلة"
+                          >
+                            <Trash2 className="w-4 h-4" />
+                          </button>
+                        )}
+                        {rec.kind === 'credit_settlement' && !rec.recoveredFromInvoice && rec.sourcePaymentId && onDeleteCreditPayment && (
+                          <button
+                            onClick={() => onDeleteCreditPayment(rec.sourcePaymentId!)}
+                            className="p-1.5 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 transition-colors"
+                            title="حذف دفعة تسديد الدين"
+                          >
+                            <Trash2 className="w-4 h-4" />
+                          </button>
+                        )}
+                        {rec.kind === 'invoice_initial' && rec.relatedExpenseId && (
+                          <button
+                            onClick={() => onDeleteExpense(rec.relatedExpenseId!)}
+                            className="p-1.5 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 transition-colors"
+                            title="حذف فاتورة الخياطة"
+                          >
+                            <Trash2 className="w-4 h-4" />
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  </div>
+                );
+              }
+
+              const exp = entry.expense!;
               const isSupplier = exp.isSupplierPurchase;
               const hasCredit = isSupplier && (exp.creditAmount || 0) > 0;
               const paidVal = exp.paidAmount !== undefined ? exp.paidAmount : exp.amount;
@@ -1052,7 +1317,7 @@ export const ExpensesView: React.FC<ExpensesViewProps> = React.memo(({
         {totalPages > 1 && (
           <div className="flex flex-col sm:flex-row items-center justify-between gap-3 bg-slate-50 p-4 rounded-2xl border border-slate-200/80 mt-4">
             <div className="text-xs text-slate-500 font-medium">
-              عرض {((currentPage - 1) * PAGE_SIZE) + 1} - {Math.min(currentPage * PAGE_SIZE, filteredExpenses.length)} من إجمالي {filteredExpenses.length} عملية
+              عرض {((currentPage - 1) * PAGE_SIZE) + 1} - {Math.min(currentPage * PAGE_SIZE, filteredEntries.length)} من إجمالي {filteredEntries.length} عملية
             </div>
             <div className="flex items-center gap-2">
               <button

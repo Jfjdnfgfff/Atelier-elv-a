@@ -9,6 +9,7 @@ import {
   Sale,
   Expense,
   StaffPayout,
+  StaffMember,
   Credit,
   CreditPayment,
   MaintenanceOrder,
@@ -64,6 +65,7 @@ export interface ViewRendererProps {
   credits: Credit[];
   creditPayments: CreditPayment[];
   staffPayouts: StaffPayout[];
+  staffMembers?: StaffMember[];
   maintenanceOrders: MaintenanceOrder[];
   caisseClosures: DailyCaisseClosure[];
   suppliers: Supplier[];
@@ -153,8 +155,10 @@ export interface ViewRendererProps {
   onAddSeamstress: (seam: Seamstress) => void;
   onUpdateSeamstress: (id: string, data: Partial<Seamstress>) => void;
   onDeleteSeamstress: (id: string) => void;
-  onAddSeamstressPayment: (payment: SeamstressPayment) => void;
-  onDeleteSeamstressPayment: (id: string) => void;
+  onAddSeamstressPayment?: (payment: SeamstressPayment) => void;
+  onDeleteSeamstressPayment?: (id: string) => void;
+  onSettleSeamstressInvoice?: (invoice: Expense, payment: { amount: number; date: string; fundSource: FundSource; note?: string }) => void;
+  onDeleteCreditPayment?: (id: string) => void;
   partnersFocus?: { tab: 'suppliers' | 'seamstresses'; requestId: number };
   onOpenSeamstressAccounts?: () => void;
 }
@@ -194,6 +198,10 @@ function areViewRendererPropsEqual(prev: ViewRendererProps, next: ViewRendererPr
              prev.suppliers === next.suppliers && 
              prev.credits === next.credits &&
              prev.creditPayments === next.creditPayments &&
+             prev.staffPayouts === next.staffPayouts &&
+             prev.staffMembers === next.staffMembers &&
+             prev.seamstresses === next.seamstresses &&
+             prev.seamstressPayments === next.seamstressPayments &&
              prev.generalFundBalance === next.generalFundBalance;
     case 'credits':
       return prev.expenses === next.expenses &&
@@ -253,6 +261,7 @@ export const ViewRenderer: React.FC<ViewRendererProps> = memo(({
   credits,
   creditPayments,
   staffPayouts,
+  staffMembers = [],
   maintenanceOrders,
   caisseClosures,
   suppliers,
@@ -324,6 +333,8 @@ export const ViewRenderer: React.FC<ViewRendererProps> = memo(({
   onDeleteSeamstress,
   onAddSeamstressPayment,
   onDeleteSeamstressPayment,
+  onSettleSeamstressInvoice,
+  onDeleteCreditPayment,
   partnersFocus,
   onOpenSeamstressAccounts,
 }) => {
@@ -443,10 +454,19 @@ export const ViewRenderer: React.FC<ViewRendererProps> = memo(({
           expenses={expenses}
           suppliers={suppliers}
           credits={creditsWithPayments}
+          staffPayouts={staffPayouts}
+          staffMembers={staffMembers}
+          seamstresses={seamstresses}
+          seamstressPayments={seamstressPayments}
           onAddExpense={onAddExpense}
           onDeleteExpense={onDeleteExpense}
           onSettleSupplierCredit={onSettleSupplierCredit}
           onAddSupplier={onAddSupplier}
+          onDeleteStaffPayout={onDeleteStaffPayout}
+          onDeleteSeamstressPayment={onDeleteSeamstressPayment}
+          onDeleteCreditPayment={onDeleteCreditPayment}
+          onOpenStaffPayoutsModal={onOpenStaffPayoutsModal}
+          onOpenSeamstressAccounts={onOpenSeamstressAccounts}
           generalFundBalance={generalFundBalance}
         />
       )}
@@ -511,6 +531,8 @@ export const ViewRenderer: React.FC<ViewRendererProps> = memo(({
           onAddExpense={onAddExpense}
           onDeleteExpense={onDeleteExpense}
           onSettleCredit={onSettleCredit}
+          onSettleSeamstressInvoice={onSettleSeamstressInvoice}
+          onDeleteCreditPayment={onDeleteCreditPayment}
           focusTab={partnersFocus}
         />
       )}

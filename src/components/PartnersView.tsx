@@ -2,6 +2,7 @@ import React, { useState, useMemo, useEffect, useRef } from 'react';
 import { Supplier, Seamstress, SeamstressPayment, Expense, MaintenanceOrder, Credit } from '../types';
 import { LettersInput, NumbersInput } from './Shared';
 import { buildSimplePrintHtml, openPrintInterface } from '../utils/printInterface';
+import { collectSeamstressRecordedPayments, computeSeamstressInvoiceBreakdown } from '../utils/seamstressCredit';
 import { 
   Building2, 
   Scissors, 
@@ -47,6 +48,8 @@ interface PartnersViewProps {
   onAddExpense: (expense: Partial<Expense>) => void;
   onDeleteExpense: (id: string) => void;
   onSettleCredit: (creditId: string, payment: { amount: number; date: string; fundSource: 'daily' | 'general'; note?: string }) => void;
+  onSettleSeamstressInvoice?: (invoice: Expense, payment: { amount: number; date: string; fundSource: 'daily' | 'general'; note?: string }) => void;
+  onDeleteCreditPayment?: (id: string) => void;
   focusTab?: { tab: 'suppliers' | 'seamstresses'; requestId: number };
 }
 
@@ -69,6 +72,8 @@ export const PartnersView: React.FC<PartnersViewProps> = React.memo(({
   onAddExpense,
   onDeleteExpense,
   onSettleCredit,
+  onSettleSeamstressInvoice,
+  onDeleteCreditPayment,
   focusTab
 }) => {
   const [activeTab, setActiveTab] = useState<'suppliers' | 'seamstresses'>('suppliers');
@@ -239,9 +244,21 @@ export const PartnersView: React.FC<PartnersViewProps> = React.memo(({
       const payments = Array.from(paymentSet).sort((a, b) => (b.date || '').localeCompare(a.date || ''));
 
       const invoices = expenses.filter(e => e.seamstressId === seam.id);
-      const invoiceTotal = invoices.reduce((sum, e) => sum + (Number(e.totalInvoiceAmount) || 0), 0);
-      const invoicePaid = invoices.reduce((sum, e) => sum + (Number(e.paidAmount) || 0), 0);
-      const invoiceDebt = invoices.reduce((sum, e) => sum + (Number(e.creditAmount) || 0), 0);
+      const {
+        recordedPayments,
+        invoiceBreakdowns,
+        invoiceTotal,
+        invoicePaid,
+        invoiceDebt,
+        standalonePaid,
+        totalRecordedPaid
+      } = collectSeamstressRecordedPayments({
+        seamstress: seam,
+        invoices,
+        credits,
+        standalonePayments: payments
+      });
+
       const totalOrders = orders.length;
       let activeOrders = 0;
       let deliveredOrders = 0;
@@ -256,26 +273,27 @@ export const PartnersView: React.FC<PartnersViewProps> = React.memo(({
         totalTailorCost += o.cost || 0;
       }
 
-      // لا يوجد حساب تلقائي لأي أتعاب أو متبقٍّ: المبالغ المسددة للخياطة تُسجَّل يدوياً فقط.
-      let totalPaid = 0;
-      for (let j = 0; j < payments.length; j++) {
-        totalPaid += Number(payments[j].amount) || 0;
-      }
-
       return {
         ...seam,
-        invoices, invoiceTotal, invoicePaid, invoiceDebt,
+        invoices,
+        invoiceBreakdowns,
+        invoiceTotal,
+        invoicePaid,
+        invoiceDebt,
         totalOrders,
         activeOrders,
         deliveredOrders,
         totalOrdersValue,
         totalTailorCost,
-        totalPaid,
+        totalPaid: standalonePaid,
+        standalonePaid,
+        totalRecordedPaid,
+        recordedPayments,
         payments,
         orders
       };
     });
-  }, [seamstresses, maintenanceOrders, seamstressPayments, expenses]);
+  }, [seamstresses, maintenanceOrders, seamstressPayments, expenses, credits]);
 
 
   // Filtered Suppliers
@@ -479,27 +497,44 @@ export const PartnersView: React.FC<PartnersViewProps> = React.memo(({
   const saveInvoiceSettlement = (event: React.FormEvent) => {
     event.preventDefault();
     if (!settleSeamInvoice) return;
-    const credit = credits.find(c => c.relatedExpenseId === settleSeamInvoice.id);
-    const amount = Number(seamSettleAmount);
-    if (!credit) { setSeamSettleError('لم يُعثر على سجل الدين المرتبط بهذه الفاتورة.'); return; }
-    if (!seamSettleDate || !Number.isFinite(amount) || amount <= 0 || amount > (settleSeamInvoice.creditAmount || 0)) {
+    const normalizedAmount = seamSettleAmount
+      .replace(/[\u0660-\u0669]/g, d => String(d.charCodeAt(0) - 0x0660))
+      .replace(/[\u06F0-\u06F9]/g, d => String(d.charCodeAt(0) - 0x06F0))
+      .trim();
+    const amount = Number(normalizedAmount);
+    const breakdown = computeSeamstressInvoiceBreakdown(settleSeamInvoice, credits);
+    const maxRemaining = breakdown.effectiveDebt > 0 ? breakdown.effectiveDebt : (settleSeamInvoice.creditAmount || 0);
+    if (!seamSettleDate || !Number.isFinite(amount) || amount <= 0 || amount > maxRemaining) {
       setSeamSettleError('أدخل تاريخاً ومبلغاً أكبر من صفر لا يتجاوز الدين المتبقي.'); return;
     }
+    if (onSettleSeamstressInvoice) {
+      onSettleSeamstressInvoice(settleSeamInvoice, { amount, date: seamSettleDate, fundSource: seamSettleSource });
+      setSettleSeamInvoice(null);
+      return;
+    }
+    const credit = credits.find(c => c.relatedExpenseId === settleSeamInvoice.id);
+    if (!credit) { setSeamSettleError('لم يُعثر على سجل الدين المرتبط بهذه الفاتورة.'); return; }
     onSettleCredit(credit.id, { amount, date: seamSettleDate, fundSource: seamSettleSource });
     setSettleSeamInvoice(null);
   };
 
-  // طباعة كشف حساب الخياطة (الدفعات المسددة يدوياً + الطلبيات المسندة)
+  // طباعة كشف حساب الخياطة (جميع الدفعات المسجلة + الفواتير + الطلبيات المسندة)
   const handlePrintSeamstressStatement = (seam: Seamstress) => {
     const data = seamstressAnalytics.find(s => s.id === seam.id);
     if (!data) return;
 
     const rows: Array<Array<string | number>> = [];
 
-    for (const p of [...data.payments].sort((a, b) => (a.date || '').localeCompare(b.date || ''))) {
+    for (const p of [...data.recordedPayments].sort((a, b) => (a.date || '').localeCompare(b.date || ''))) {
+      const kindLabel =
+        p.kind === 'credit_settlement'
+          ? 'تسديد دين فاتورة'
+          : p.kind === 'invoice_initial'
+          ? 'دفعة فاتورة'
+          : 'دفعة مستقلة';
       rows.push([
         p.date || '-',
-        'دفعة مسددة',
+        kindLabel,
         `${Number(p.amount || 0).toLocaleString()} دج`,
         p.fundSource === 'general' ? 'الصندوق العام' : 'صندوق اليوم',
         p.note || '-'
@@ -516,15 +551,18 @@ export const PartnersView: React.FC<PartnersViewProps> = React.memo(({
       ]);
     }
 
-    for (const invoice of data.invoices) {
-      rows.push([invoice.date?.slice(0, 10) || '-', `فاتورة ${invoice.invoiceNumber || ''} — ${invoice.goodsDescription || invoice.desc}`, `${(invoice.totalInvoiceAmount || 0).toLocaleString()} دج`, `مدفوع ${(invoice.paidAmount || 0).toLocaleString()} • متبقي ${(invoice.creditAmount || 0).toLocaleString()}`, invoice.notes || '-']);
-      const credit = credits.find(c => c.relatedExpenseId === invoice.id);
-      for (const payment of credit?.payments || []) {
-        rows.push([payment.date, `تسديد فاتورة ${invoice.invoiceNumber || invoice.goodsDescription || ''}`, `${payment.amount.toLocaleString()} دج`, payment.fundSource === 'general' ? 'الصندوق العام' : 'صندوق اليوم', payment.note || '-']);
-      }
+    for (const bd of data.invoiceBreakdowns) {
+      const invoice = bd.invoice;
+      rows.push([
+        invoice.date?.slice(0, 10) || '-',
+        `فاتورة ${invoice.invoiceNumber || ''} — ${invoice.goodsDescription || invoice.desc}`,
+        `${bd.totalAmount.toLocaleString()} دج`,
+        `مدفوع ${bd.effectivePaid.toLocaleString()} • متبقي ${bd.effectiveDebt.toLocaleString()}`,
+        invoice.notes || '-'
+      ]);
     }
-    rows.push(['—', 'إجمالي الفواتير / المتبقي', `${data.invoiceTotal.toLocaleString()} دج`, `متبقي ${data.invoiceDebt.toLocaleString()} دج`, 'فواتير مستقلة عن الدفعات اليدوية']);
-    rows.push(['—', 'إجمالي المسدد', `${data.totalPaid.toLocaleString()} دج`, `${data.payments.length} دفعة`, 'مبالغ مسجلة يدوياً']);
+    rows.push(['—', 'إجمالي الفواتير / المتبقي', `${data.invoiceTotal.toLocaleString()} دج`, `متبقي ${data.invoiceDebt.toLocaleString()} دج`, 'إجمالي الفواتير المسجلة']);
+    rows.push(['—', 'إجمالي الدفعات المسجلة', `${data.totalRecordedPaid.toLocaleString()} دج`, `${data.recordedPayments.length} دفعة`, 'شامل دفعات الفواتير والتسديدات والدفعات المستقلة']);
 
     openPrintInterface({
       title: `كشف حساب الخياطة — ${seam.name}`,
@@ -534,7 +572,7 @@ export const PartnersView: React.FC<PartnersViewProps> = React.memo(({
         subtitle: [
           seam.specialty ? `الاختصاص: ${seam.specialty}` : '',
           seam.phone ? `الهاتف: ${seam.phone}` : '',
-          `إجمالي المسدد: ${data.totalPaid.toLocaleString()} دج • ${data.payments.length} دفعة`
+          `إجمالي المسدد: ${data.totalRecordedPaid.toLocaleString()} دج • ${data.recordedPayments.length} دفعة`
         ].filter(Boolean).join(' • '),
         headers: ['التاريخ', 'البيان', 'المبلغ', 'الحالة / المصدر', 'ملاحظات'],
         rows
@@ -673,8 +711,8 @@ export const PartnersView: React.FC<PartnersViewProps> = React.memo(({
             </div>
             <div className="bg-slate-50 p-3.5 rounded-xl border border-slate-200/80">
               <span className="text-[11px] text-slate-500 font-medium block mb-0.5">إجمالي المدفوع للخياطات:</span>
-              <span className="text-lg sm:text-xl font-bold text-slate-900 font-mono">{seamstressAnalytics.reduce((sum, seam) => sum + seam.invoicePaid, 0).toLocaleString()} دج</span>
-              <span className="text-[10px] text-slate-400 block mt-0.5">المدفوع من الفواتير</span>
+              <span className="text-lg sm:text-xl font-bold text-slate-900 font-mono">{seamstressAnalytics.reduce((sum, seam) => sum + seam.totalRecordedPaid, 0).toLocaleString()} دج</span>
+              <span className="text-[10px] text-slate-400 block mt-0.5">شامل الفواتير والتسديدات والدفعات</span>
             </div>
             <div className="bg-slate-50 p-3.5 rounded-xl border border-slate-200/80">
               <span className="text-[11px] text-slate-500 font-medium block mb-0.5">الديون والكريدي المتبقي للخياطات:</span>
@@ -901,8 +939,8 @@ export const PartnersView: React.FC<PartnersViewProps> = React.memo(({
                         <span className="font-bold text-slate-900 font-mono">{seam.invoiceTotal.toLocaleString()}</span>
                       </div>
                       <div>
-                        <span className="text-[9px] text-slate-400 block font-normal">المدفوع كاش</span>
-                        <span className="font-bold text-slate-900 font-mono">{seam.invoicePaid.toLocaleString()}</span>
+                        <span className="text-[9px] text-slate-400 block font-normal">المدفوع</span>
+                        <span className="font-bold text-slate-900 font-mono">{seam.totalRecordedPaid.toLocaleString()}</span>
                       </div>
                     </div>
                   </div>
@@ -1298,48 +1336,71 @@ export const PartnersView: React.FC<PartnersViewProps> = React.memo(({
             {(() => {
               const seamData = seamstressAnalytics.find(s => s.id === selectedSeamstressHistory.id);
               const seamOrders = seamData?.orders || [];
-              const seamPayments = seamData?.payments || [];
-              const totalPaid = seamData?.totalPaid || 0;
+              const recordedPayments = seamData?.recordedPayments || [];
+              const totalRecordedPaid = seamData?.totalRecordedPaid || 0;
+              const invoiceBreakdowns = seamData?.invoiceBreakdowns || [];
 
               return (
                 <>
                   <div className="space-y-2">
-                    <div className="flex flex-wrap justify-between items-center gap-2"><h4 className="text-xs font-bold">الفواتير والكريدي ({seamData?.invoices.length || 0}) • المتبقي: {(seamData?.invoiceDebt || 0).toLocaleString()} دج</h4>
+                    <div className="flex flex-wrap justify-between items-center gap-2"><h4 className="text-xs font-bold">الفواتير والكريدي ({invoiceBreakdowns.length}) • المتبقي: {(seamData?.invoiceDebt || 0).toLocaleString()} دج</h4>
                       <button onClick={() => openInvoice(selectedSeamstressHistory)} className="text-xs font-bold text-teal-700">+ إضافة فاتورة</button></div>
-                    <p className="text-[11px] text-slate-500">الفواتير مستقلة عن الطلبيات والدفعات اليدوية المسجلة أدناه.</p>
-                    {seamData?.invoices.length ? (
+                    <p className="text-[11px] text-slate-500">تظهر كل دفعات الفاتورة وتسديدات الكريدي هنا وأيضاً في قائمة «الدفعات المسجلة» أدناه.</p>
+                    {invoiceBreakdowns.length ? (
                       <div className="divide-y divide-slate-100">
-                        {seamData.invoices.map(invoice => (
-                          <div key={invoice.id} className="py-3 flex flex-col sm:flex-row justify-between sm:items-center gap-2 text-xs">
-                            <div>
-                              <div className="font-bold text-slate-900 flex items-center gap-2">
-                                <span>{invoice.goodsDescription || invoice.desc}</span>
-                                {invoice.invoiceNumber && <span className="font-mono text-[10px] bg-slate-100 text-slate-600 px-1.5 py-0.5 rounded font-bold border border-slate-200/70">N° {invoice.invoiceNumber}</span>}
-                              </div>
-                              <div className="text-slate-400 text-[11px] mt-0.5">التاريخ: {invoice.date?.slice(0, 10)} {invoice.notes && `• ${invoice.notes}`}</div>
-                              {(credits.find(c => c.relatedExpenseId === invoice.id)?.payments || []).map(payment => <div key={payment.id} className="text-slate-500 mt-1">دفعة {payment.amount.toLocaleString()} دج • {payment.date} • {payment.fundSource === 'general' ? 'الصندوق العام' : 'صندوق اليوم'}</div>)}
-                            </div>
-                            <div className="flex items-center justify-between sm:justify-end gap-3">
-                              <div className="text-right sm:text-left">
-                                <div className="font-bold text-slate-900 font-mono">الإجمالي: {(invoice.totalInvoiceAmount || 0).toLocaleString()} دج</div>
-                                <div className="text-[11px]"><span className="text-slate-600">المدفوع: {(invoice.paidAmount || 0).toLocaleString()} دج</span>
-                                  {(invoice.creditAmount || 0) > 0 && <span className="text-rose-600 font-bold mr-2">متبقي: {(invoice.creditAmount || 0).toLocaleString()} دج</span>}
+                        {invoiceBreakdowns.map(bd => {
+                          const invoice = bd.invoice;
+                          return (
+                            <div key={invoice.id} className="py-3 flex flex-col sm:flex-row justify-between sm:items-center gap-2 text-xs">
+                              <div>
+                                <div className="font-bold text-slate-900 flex items-center gap-2">
+                                  <span>{invoice.goodsDescription || invoice.desc}</span>
+                                  {invoice.invoiceNumber && <span className="font-mono text-[10px] bg-slate-100 text-slate-600 px-1.5 py-0.5 rounded font-bold border border-slate-200/70">N° {invoice.invoiceNumber}</span>}
                                 </div>
+                                <div className="text-slate-400 text-[11px] mt-0.5">التاريخ: {invoice.date?.slice(0, 10)} {invoice.notes && `• ${invoice.notes}`}</div>
+                                {bd.initialCashPaid > 0 && (
+                                  <div className="text-slate-600 mt-1 text-[11px]">
+                                    دفعة أولى مع الفاتورة: <span className="font-mono font-bold">{bd.initialCashPaid.toLocaleString()} دج</span> • {invoice.date?.slice(0, 10)} • {invoice.fundSource === 'general' ? 'الصندوق العام' : 'صندوق اليوم'}
+                                  </div>
+                                )}
+                                {bd.settlementPayments.map(payment => (
+                                  <div key={payment.id} className="text-teal-700 mt-1 text-[11px] font-medium">
+                                    دفعة تسديد: <span className="font-mono font-bold">{Number(payment.amount || 0).toLocaleString()} دج</span> • {payment.date} • {payment.fundSource === 'general' ? 'الصندوق العام' : 'صندوق اليوم'}
+                                  </div>
+                                ))}
+                                {bd.recoveredSettlementAmount > 0 && (
+                                  <div className="text-teal-700 mt-1 text-[11px] font-medium">
+                                    دفعة تسديد: <span className="font-mono font-bold">{bd.recoveredSettlementAmount.toLocaleString()} دج</span> • {((invoice as any).updatedAt || invoice.date)?.slice(0, 10)} • {invoice.fundSource === 'general' ? 'الصندوق العام' : 'صندوق اليوم'}
+                                  </div>
+                                )}
                               </div>
-                              {(invoice.creditAmount || 0) > 0 && <button onClick={() => { setSettleSeamInvoice(invoice); setSeamSettleAmount(String(invoice.creditAmount)); setSeamSettleDate(new Date().toISOString().slice(0, 10)); setSeamSettleSource('daily'); setSeamSettleError(''); }} className="px-3 py-1.5 bg-slate-900 hover:bg-slate-800 text-white rounded-xl font-bold text-xs shadow-xs shrink-0 transition-colors">تسديد الدين</button>}
-                              <button onClick={() => { if (window.confirm('حذف الفاتورة وكل تسديداتها وعكس أثرها على الصندوق؟')) onDeleteExpense(invoice.id); }} className="p-1.5 text-slate-400 hover:text-rose-600 rounded-lg" title="حذف الفاتورة"><Trash2 className="w-4 h-4" /></button>
+                              <div className="flex items-center justify-between sm:justify-end gap-3">
+                                <div className="text-right sm:text-left">
+                                  <div className="font-bold text-slate-900 font-mono">الإجمالي: {bd.totalAmount.toLocaleString()} دج</div>
+                                  <div className="text-[11px]"><span className="text-slate-600">المدفوع: {bd.effectivePaid.toLocaleString()} دج</span>
+                                    {bd.effectiveDebt > 0 && <span className="text-rose-600 font-bold mr-2">متبقي: {bd.effectiveDebt.toLocaleString()} دج</span>}
+                                  </div>
+                                </div>
+                                {bd.effectiveDebt > 0 && <button onClick={() => { setSettleSeamInvoice(invoice); setSeamSettleAmount(String(bd.effectiveDebt)); setSeamSettleDate(new Date().toISOString().slice(0, 10)); setSeamSettleSource('daily'); setSeamSettleError(''); }} className="px-3 py-1.5 bg-slate-900 hover:bg-slate-800 text-white rounded-xl font-bold text-xs shadow-xs shrink-0 transition-colors">تسديد الدين</button>}
+                                <button onClick={() => { if (window.confirm('حذف الفاتورة وكل تسديداتها وعكس أثرها على الصندوق؟')) onDeleteExpense(invoice.id); }} className="p-1.5 text-slate-400 hover:text-rose-600 rounded-lg" title="حذف الفاتورة"><Trash2 className="w-4 h-4" /></button>
+                              </div>
                             </div>
-                          </div>
-                        ))}
+                          );
+                        })}
                       </div>
                     ) : <p className="text-xs text-slate-400 text-center py-8">لا توجد فواتير مسجلة لهذه الخياطة حتى الآن.</p>}
                   </div>
 
                   <div className="grid grid-cols-2 gap-2">
                     <div className="bg-emerald-50 border border-emerald-200/80 rounded-xl p-3 text-center">
-                      <span className="text-[10px] text-emerald-700 block">دفعات مستقلة سابقة</span>
-                      <span className="text-sm font-bold text-emerald-800 font-mono">{totalPaid.toLocaleString()} دج</span>
-                      <span className="text-[9px] text-emerald-600/80 block mt-0.5">{seamPayments.length} دفعة مسجلة</span>
+                      <span className="text-[10px] text-emerald-700 block">إجمالي الدفعات المسجلة</span>
+                      <span className="text-sm font-bold text-emerald-800 font-mono">{totalRecordedPaid.toLocaleString()} دج</span>
+                      <span className="text-[9px] text-emerald-600/80 block mt-0.5">
+                        {recordedPayments.length} دفعة مسجلة
+                        {(seamData?.standalonePaid || 0) > 0 && (seamData?.invoicePaid || 0) > 0
+                          ? ` (${(seamData?.invoicePaid || 0).toLocaleString()} فواتير • ${(seamData?.standalonePaid || 0).toLocaleString()} مستقلة)`
+                          : ''}
+                      </span>
                     </div>
                     <div className="bg-slate-50 border border-slate-200/80 rounded-xl p-3 text-center">
                       <span className="text-[10px] text-slate-500 block">الطلبيات المسندة</span>
@@ -1390,44 +1451,68 @@ export const PartnersView: React.FC<PartnersViewProps> = React.memo(({
                         <Wallet className="w-3.5 h-3.5 text-slate-500" />
                         <span>الدفعات المسجلة</span>
                       </h4>
-                      <span className="text-[10px] text-slate-400 font-mono">{seamPayments.length} دفعة</span>
+                      <span className="text-[10px] text-slate-400 font-mono">{recordedPayments.length} دفعة</span>
                     </div>
 
-                    {seamPayments.length === 0 ? (
+                    {recordedPayments.length === 0 ? (
                       <p className="text-xs text-slate-400 text-center py-4 bg-slate-50 rounded-xl border border-dashed border-slate-200">
                         لا توجد دفعات مسجلة لهذه الخياطة حتى الآن.
                       </p>
                     ) : (
                       <div className="divide-y divide-slate-100 border border-slate-200/80 rounded-xl overflow-hidden">
-                        {seamPayments.map(payment => (
-                          <div key={payment.id} className="px-3 py-2.5 flex items-center justify-between gap-2 text-xs bg-white hover:bg-slate-50/70 transition-colors">
-                            <div className="min-w-0">
-                              <div className="font-bold text-slate-900 font-mono">
-                                {Number(payment.amount || 0).toLocaleString()} دج
+                        {recordedPayments.map(payment => {
+                          const kindBadge =
+                            payment.kind === 'credit_settlement'
+                              ? { label: 'تسديد دين فاتورة', cls: 'bg-teal-50 text-teal-700 border-teal-200' }
+                              : payment.kind === 'invoice_initial'
+                              ? { label: 'دفعة فاتورة', cls: 'bg-amber-50 text-amber-800 border-amber-200' }
+                              : { label: 'دفعة مستقلة', cls: 'bg-emerald-50 text-emerald-700 border-emerald-200' };
+
+                          return (
+                            <div key={payment.id} className="px-3 py-2.5 flex items-center justify-between gap-2 text-xs bg-white hover:bg-slate-50/70 transition-colors">
+                              <div className="min-w-0">
+                                <div className="flex flex-wrap items-center gap-1.5">
+                                  <span className="font-bold text-slate-900 font-mono">
+                                    {Number(payment.amount || 0).toLocaleString()} دج
+                                  </span>
+                                  <span className={`inline-block px-1.5 py-0.5 rounded text-[10px] font-bold border ${kindBadge.cls}`}>
+                                    {kindBadge.label}
+                                  </span>
+                                </div>
+                                <div className="text-[10px] text-slate-400 mt-0.5">
+                                  {payment.date}
+                                  <span className={`mr-1.5 inline-block px-1.5 py-0.5 rounded border ${
+                                    payment.fundSource === 'general'
+                                      ? 'bg-indigo-50 text-indigo-700 border-indigo-200'
+                                      : 'bg-slate-100 text-slate-600 border-slate-200'
+                                  }`}>
+                                    {payment.fundSource === 'general' ? 'الصندوق العام' : 'صندوق اليوم'}
+                                  </span>
+                                  {payment.note && <span className="mr-1.5 text-slate-500">• {payment.note}</span>}
+                                </div>
                               </div>
-                              <div className="text-[10px] text-slate-400 mt-0.5">
-                                {payment.date}
-                                <span className={`mr-1.5 inline-block px-1.5 py-0.5 rounded border ${
-                                  payment.fundSource === 'general'
-                                    ? 'bg-indigo-50 text-indigo-700 border-indigo-200'
-                                    : 'bg-slate-100 text-slate-600 border-slate-200'
-                                }`}>
-                                  {payment.fundSource === 'general' ? 'الصندوق العام' : 'صندوق اليوم'}
-                                </span>
-                                {payment.note && <span className="mr-1.5 text-slate-500">• {payment.note}</span>}
-                              </div>
+                              {payment.kind === 'standalone' && payment.sourcePaymentId && onDeleteSeamstressPayment ? (
+                                <button
+                                  onClick={() => onDeleteSeamstressPayment(payment.sourcePaymentId!)}
+                                  className="p-1.5 text-slate-400 hover:text-rose-600 rounded-lg hover:bg-rose-50 transition-all shrink-0"
+                                  title="حذف الدفعة"
+                                >
+                                  <Trash2 className="w-3.5 h-3.5" />
+                                </button>
+                              ) : payment.kind === 'credit_settlement' && payment.sourcePaymentId && !payment.recoveredFromInvoice && onDeleteCreditPayment ? (
+                                <button
+                                  onClick={() => onDeleteCreditPayment(payment.sourcePaymentId!)}
+                                  className="p-1.5 text-slate-400 hover:text-rose-600 rounded-lg hover:bg-rose-50 transition-all shrink-0"
+                                  title="حذف دفعة التسديد وإرجاعها للمتبقي"
+                                >
+                                  <Trash2 className="w-3.5 h-3.5" />
+                                </button>
+                              ) : (
+                                <span className="text-[10px] text-slate-400 shrink-0">ضمن الفاتورة</span>
+                              )}
                             </div>
-                            {onDeleteSeamstressPayment && (
-                              <button
-                                onClick={() => onDeleteSeamstressPayment(payment.id)}
-                                className="p-1.5 text-slate-400 hover:text-rose-600 rounded-lg hover:bg-rose-50 transition-all shrink-0"
-                                title="حذف الدفعة"
-                              >
-                                <Trash2 className="w-3.5 h-3.5" />
-                              </button>
-                            )}
-                          </div>
-                        ))}
+                          );
+                        })}
                       </div>
                     )}
                   </div>
@@ -1593,8 +1678,8 @@ export const PartnersView: React.FC<PartnersViewProps> = React.memo(({
         <div className="fixed inset-0 z-[70] flex items-center justify-center p-3 bg-slate-900/40" dir="rtl">
           <form onSubmit={saveInvoiceSettlement} className="bg-white rounded-2xl w-full max-w-md p-5 shadow-xl space-y-3">
             <div className="flex justify-between"><h3 className="font-bold">تسديد فاتورة الخياطة</h3><button type="button" onClick={() => setSettleSeamInvoice(null)} aria-label="إغلاق"><X /></button></div>
-            <p className="text-xs">{settleSeamInvoice.goodsDescription} • المتبقي: {(settleSeamInvoice.creditAmount || 0).toLocaleString()} دج</p>
-            <label className="block text-xs font-bold">المبلغ (دج) *<input type="number" min="0.01" step="any" required value={seamSettleAmount} onChange={e => setSeamSettleAmount(e.target.value)} className="mt-1 w-full border rounded-lg p-2" /></label>
+            <p className="text-xs">{settleSeamInvoice.goodsDescription} • المتبقي: {computeSeamstressInvoiceBreakdown(settleSeamInvoice, credits).effectiveDebt.toLocaleString()} دج</p>
+            <label className="block text-xs font-bold">المبلغ (دج) *<input type="number" min="0.01" step="any" required value={seamSettleAmount} onChange={e => { setSeamSettleAmount(e.target.value); if (seamSettleError) setSeamSettleError(''); }} className="mt-1 w-full border rounded-lg p-2" /></label>
             <label className="block text-xs font-bold">تاريخ الدفع *<input type="date" required value={seamSettleDate} onChange={e => setSeamSettleDate(e.target.value)} className="mt-1 w-full border rounded-lg p-2" /></label>
             <label className="block text-xs font-bold">مصدر الدفع<select value={seamSettleSource} onChange={e => setSeamSettleSource(e.target.value as 'daily' | 'general')} className="mt-1 w-full border rounded-lg p-2"><option value="daily">صندوق اليوم</option><option value="general">الصندوق العام</option></select></label>
             {seamSettleError && <p role="alert" className="text-xs text-rose-600">{seamSettleError}</p>}

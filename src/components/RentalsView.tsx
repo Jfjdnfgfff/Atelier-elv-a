@@ -3,6 +3,7 @@ import { Rental, ClothItem, FundSource } from '../types';
 import { FundSourcePicker } from './FundSourcePicker';
 import { VirtualizedList } from './VirtualizedList';
 import { getListImage } from '../utils/imageUtils';
+import { matchesPersonQuery } from '../utils/personSearch';
 import { 
   Shirt, 
   Crown, 
@@ -57,7 +58,28 @@ export const RentalsView: React.FC<RentalsViewProps> = React.memo(({
   // تاريخ دخول المبلغ المحصل في الصندوق (يوم تسجيل المدخول في حساب الدرج/الخزينة)
   const [handoverPaymentDate, setHandoverPaymentDate] = useState<string>('');
 
-  const today = useMemo(() => new Date().toISOString().split('T')[0], []);
+  const today = useMemo(() => {
+    const now = new Date();
+    const y = now.getFullYear();
+    const m = String(now.getMonth() + 1).padStart(2, '0');
+    const d = String(now.getDate()).padStart(2, '0');
+    return `${y}-${m}-${d}`;
+  }, []);
+
+  const parseDateUtcMs = (dateStr: string | undefined): number | null => {
+    if (!dateStr) return null;
+    const clean = dateStr.trim().slice(0, 10);
+    const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(clean);
+    if (!match) return null;
+    return Date.UTC(Number(match[1]), Number(match[2]) - 1, Number(match[3]));
+  };
+
+  const addDays = (dateStr: string, days: number): string => {
+    const baseMs = parseDateUtcMs(dateStr);
+    if (baseMs === null) return dateStr;
+    const shifted = new Date(baseMs + Number(days) * 86400000);
+    return shifted.toISOString().split('T')[0];
+  };
 
   const rentClothesBarcodeMap = useMemo(() => {
     const map = new Map<string, ClothItem>();
@@ -72,10 +94,10 @@ export const RentalsView: React.FC<RentalsViewProps> = React.memo(({
   }, [clothes]);
 
   const getDaysDiffFromToday = (dateStr: string) => {
-    const d1 = new Date(dateStr);
-    const d2 = new Date(today);
-    const diffTime = d1.getTime() - d2.getTime();
-    return Math.round(diffTime / (1000 * 60 * 60 * 24));
+    const d1 = parseDateUtcMs(dateStr);
+    const d2 = parseDateUtcMs(today);
+    if (d1 === null || d2 === null) return 0;
+    return Math.round((d1 - d2) / 86400000);
   };
 
   const openHandoverModal = (rental: Rental) => {
@@ -85,13 +107,6 @@ export const RentalsView: React.FC<RentalsViewProps> = React.memo(({
     setHandoverFundSource((rental.fundSource as FundSource) || 'daily');
     // افتراضياً: المبلغ يدخل الصندوق اليوم
     setHandoverPaymentDate(today);
-  };
-
-  const addDays = (dateStr: string, days: number): string => {
-    const base = new Date(`${dateStr}T00:00:00`);
-    if (Number.isNaN(base.getTime())) return dateStr;
-    base.setDate(base.getDate() + days);
-    return base.toISOString().split('T')[0];
   };
 
   const confirmHandover = (e: React.FormEvent) => {
@@ -147,43 +162,75 @@ export const RentalsView: React.FC<RentalsViewProps> = React.memo(({
   const deferredSearch = useDeferredValue(search);
 
   // Status classification with memoization
-  const { reservedRentals, activeRentalsList, overdueRentalsList, returnedRentalsList, filteredRentals } = useMemo(() => {
-    const todayDate = new Date(today);
+  const {
+    reservedRentals,
+    activeRentalsList,
+    overdueRentalsList,
+    returnedRentalsList,
+    dateCounts,
+    filteredRentals
+  } = useMemo(() => {
+    const toDay = (v?: string) => (v || '').trim().slice(0, 10);
     const reserved = rentals.filter(r => r.status === 'reserved');
-    const activeList = rentals.filter(r => r.status === 'active' && new Date(r.expectedReturnDate) >= todayDate);
-    const overdueList = rentals.filter(r => r.status === 'active' && new Date(r.expectedReturnDate) < todayDate);
+    const activeList = rentals.filter(r => r.status === 'active' && toDay(r.expectedReturnDate) >= today);
+    const overdueList = rentals.filter(r => r.status === 'active' && toDay(r.expectedReturnDate) < today);
     const returnedList = rentals.filter(r => r.status === 'returned');
 
-    const filtered = rentals.filter(r => {
+    // فلتر الحالة أولاً حتى تعكس أرقام التواريخ القسم المختار بدقة
+    const statusMatched = rentals.filter(r => {
       const isReserved = r.status === 'reserved';
       const isReturned = r.status === 'returned';
-      const isOverdue = r.status === 'active' && new Date(r.expectedReturnDate) < todayDate;
+      const isOverdue = r.status === 'active' && toDay(r.expectedReturnDate) < today;
       const isActive = r.status === 'active' && !isOverdue;
 
       if (filter === 'reserved' && !isReserved) return false;
       if (filter === 'active' && !isActive) return false;
       if (filter === 'overdue' && !isOverdue) return false;
       if (filter === 'returned' && !isReturned) return false;
+      return true;
+    });
 
-      // Date Controls filter (التحكم في التواريخ ومواعيد الاستلام والإرجاع)
-      if (dateFilter === 'returns_today' && r.expectedReturnDate !== today) return false;
-      if (dateFilter === 'starts_today' && r.startDate !== today) return false;
-      if (dateFilter === 'this_week') {
-        const diff = getDaysDiffFromToday(r.expectedReturnDate);
-        if (diff < 0 || diff > 7) return false;
+    const matchesDateMode = (r: Rental, mode: typeof dateFilter, targetCustom: string): boolean => {
+      const startStr = toDay(r.startDate);
+      const returnStr = toDay(r.expectedReturnDate);
+      const payStr = toDay(r.paymentDate || r.createdAt);
+      const handoverPayStr = toDay(r.handoverPaymentDate || r.handoverDate);
+
+      if (mode === 'returns_today') return returnStr === today;
+      if (mode === 'starts_today') return startStr === today;
+      if (mode === 'this_week') {
+        const startDiff = getDaysDiffFromToday(startStr);
+        const returnDiff = getDaysDiffFromToday(returnStr);
+        return (startDiff >= 0 && startDiff <= 7) || (returnDiff >= 0 && returnDiff <= 7);
       }
-      if (dateFilter === 'custom' && customDate) {
-        if (r.expectedReturnDate !== customDate && r.startDate !== customDate) return false;
+      if (mode === 'custom') {
+        if (!targetCustom) return true;
+        return (
+          startStr === targetCustom ||
+          returnStr === targetCustom ||
+          payStr === targetCustom ||
+          handoverPayStr === targetCustom
+        );
       }
+      return true;
+    };
+
+    const counts = {
+      all: statusMatched.length,
+      returns_today: statusMatched.filter(r => matchesDateMode(r, 'returns_today', customDate)).length,
+      starts_today: statusMatched.filter(r => matchesDateMode(r, 'starts_today', customDate)).length,
+      this_week: statusMatched.filter(r => matchesDateMode(r, 'this_week', customDate)).length,
+      custom: customDate ? statusMatched.filter(r => matchesDateMode(r, 'custom', customDate)).length : statusMatched.length,
+    };
+
+    const filtered = statusMatched.filter(r => {
+      if (!matchesDateMode(r, dateFilter, customDate)) return false;
 
       if (deferredSearch.trim()) {
-        const q = deferredSearch.toLowerCase();
-        return (
-          r.customerName.toLowerCase().includes(q) ||
-          r.customerPhone.includes(q) ||
-          r.itemName.toLowerCase().includes(q) ||
-          (r.customerIdNumber && r.customerIdNumber.includes(q))
-        );
+        return matchesPersonQuery(deferredSearch, {
+          names: [r.customerName, r.itemName, r.notes],
+          phones: [r.customerPhone, r.customerIdNumber],
+        });
       }
       return true;
     });
@@ -193,9 +240,10 @@ export const RentalsView: React.FC<RentalsViewProps> = React.memo(({
       activeRentalsList: activeList,
       overdueRentalsList: overdueList,
       returnedRentalsList: returnedList,
+      dateCounts: counts,
       filteredRentals: filtered
     };
-  }, [rentals, filter, deferredSearch, today]);
+  }, [rentals, filter, dateFilter, customDate, deferredSearch, today]);
 
   return (
     <div className="space-y-4 sm:space-y-5 p-3 sm:p-6" dir="rtl">
@@ -347,33 +395,70 @@ export const RentalsView: React.FC<RentalsViewProps> = React.memo(({
 
         <div className="flex flex-wrap items-center gap-1.5">
           {[
-            { id: 'all', label: 'جميع التواريخ' },
-            { id: 'returns_today', label: 'إرجاع اليوم 📅' },
-            { id: 'starts_today', label: 'استلام اليوم' },
-            { id: 'this_week', label: 'مواعيد هذا الأسبوع' },
-            { id: 'custom', label: 'تاريخ محدد 🗓️' }
+            { id: 'all', label: 'جميع التواريخ', count: dateCounts.all },
+            { id: 'returns_today', label: 'إرجاع اليوم 📅', count: dateCounts.returns_today },
+            { id: 'starts_today', label: 'استلام اليوم', count: dateCounts.starts_today },
+            { id: 'this_week', label: 'مواعيد هذا الأسبوع', count: dateCounts.this_week },
+            { id: 'custom', label: 'تاريخ محدد 🗓️', count: dateCounts.custom }
           ].map(df => (
             <button
               key={df.id}
               type="button"
-              onClick={() => setDateFilter(df.id as any)}
-              className={`px-2.5 py-1 rounded-lg whitespace-nowrap font-medium text-[11px] transition-all border ${
+              onClick={() => {
+                setDateFilter(df.id as any);
+                if (df.id === 'custom' && !customDate) {
+                  setCustomDate(today);
+                }
+              }}
+              className={`px-2.5 py-1 rounded-lg whitespace-nowrap font-medium text-[11px] transition-all border flex items-center gap-1 ${
                 dateFilter === df.id
                   ? 'bg-sky-600 text-white font-bold border-sky-600 shadow-2xs'
                   : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100'
               }`}
             >
-              {df.label}
+              <span>{df.label}</span>
+              <span className={`px-1.5 py-0.2 rounded text-[10px] font-mono font-bold ${
+                dateFilter === df.id ? 'bg-white/20 text-white' : 'bg-slate-200/70 text-slate-700'
+              }`}>
+                {df.count}
+              </span>
             </button>
           ))}
 
           {dateFilter === 'custom' && (
-            <input
-              type="date"
-              value={customDate}
-              onChange={(e) => setCustomDate(e.target.value)}
-              className="bg-white border border-slate-300 rounded-lg px-2 py-0.5 text-[11px] font-mono font-bold text-slate-800 focus:outline-none focus:border-sky-500"
-            />
+            <div className="flex items-center gap-1 bg-sky-50/70 border border-sky-200 rounded-xl px-1.5 py-0.5">
+              <button
+                type="button"
+                onClick={() => setCustomDate(addDays(customDate || today, -1))}
+                className="px-1.5 py-0.5 rounded-md bg-white hover:bg-sky-100 text-sky-800 border border-sky-200 text-[10px] font-bold"
+                title="اليوم السابق"
+              >
+                ◀
+              </button>
+              <input
+                type="date"
+                value={customDate || today}
+                onChange={(e) => setCustomDate(e.target.value)}
+                className="bg-white border border-slate-300 rounded-lg px-2 py-0.5 text-[11px] font-mono font-bold text-slate-800 focus:outline-none focus:border-sky-500"
+              />
+              <button
+                type="button"
+                onClick={() => setCustomDate(addDays(customDate || today, 1))}
+                className="px-1.5 py-0.5 rounded-md bg-white hover:bg-sky-100 text-sky-800 border border-sky-200 text-[10px] font-bold"
+                title="اليوم التالي"
+              >
+                ▶
+              </button>
+              {customDate && customDate !== today && (
+                <button
+                  type="button"
+                  onClick={() => setCustomDate(today)}
+                  className="px-2 py-0.5 rounded-md bg-sky-600 text-white text-[10px] font-bold"
+                >
+                  اليوم
+                </button>
+              )}
+            </div>
           )}
         </div>
       </div>
@@ -398,7 +483,7 @@ export const RentalsView: React.FC<RentalsViewProps> = React.memo(({
         renderItem={(rental) => {
           const isReserved = rental.status === 'reserved';
           const isReturned = rental.status === 'returned';
-          const isOverdue = rental.status === 'active' && new Date(rental.expectedReturnDate) < new Date(today);
+          const isOverdue = rental.status === 'active' && (rental.expectedReturnDate || '').slice(0, 10) < today;
           const daysUntilStart = getDaysDiffFromToday(rental.startDate);
           const daysDiffFromReturn = getDaysDiffFromToday(rental.expectedReturnDate);
           const matchedCloth = clothes.find(c => c.id === rental.itemId);

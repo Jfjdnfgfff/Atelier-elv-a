@@ -47,6 +47,7 @@ import {
 } from './storage';
 import { perfMonitor } from './utils/performanceMonitor';
 import {
+  attachCreditPayments,
   isGeneralFundExpense,
   isGeneralFundRental,
   paymentsForCredit,
@@ -662,28 +663,32 @@ export default function App() {
         return SubscriptionManager.subscribe<Expense>(FIREBASE_COLLECTIONS.EXPENSES, (items) => {
           if (Array.isArray(items)) {
             loadedCollectionsRef.current.add(STORAGE_KEYS.EXPENSES);
-            setExpenses(prev => areArraysEqual(prev, items) ? prev : items);
+            const merged = mergeQueuedWrites<Expense>(FIREBASE_COLLECTIONS.EXPENSES, items);
+            setExpenses(prev => areArraysEqual(prev, merged) ? prev : merged);
           }
-        }, { limit: 150, ...options });
+        }, options);
       case FIREBASE_COLLECTIONS.CREDITS:
         return SubscriptionManager.subscribe<Credit>(FIREBASE_COLLECTIONS.CREDITS, (items) => {
           if (Array.isArray(items)) {
             loadedCollectionsRef.current.add(STORAGE_KEYS.CREDITS);
-            setCredits(prev => areArraysEqual(prev, items) ? prev : items);
+            const merged = mergeQueuedWrites<Credit>(FIREBASE_COLLECTIONS.CREDITS, items);
+            setCredits(prev => areArraysEqual(prev, merged) ? prev : merged);
           }
-        }, { limit: 150, ...options });
+        }, options);
       case FIREBASE_COLLECTIONS.CREDIT_PAYMENTS:
         return SubscriptionManager.subscribe<CreditPayment>(FIREBASE_COLLECTIONS.CREDIT_PAYMENTS, (items) => {
           if (Array.isArray(items)) {
             loadedCollectionsRef.current.add(STORAGE_KEYS.CREDIT_PAYMENTS);
-            setCreditPayments(prev => areArraysEqual(prev, items) ? prev : items);
+            const merged = mergeQueuedWrites<CreditPayment>(FIREBASE_COLLECTIONS.CREDIT_PAYMENTS, items);
+            setCreditPayments(prev => areArraysEqual(prev, merged) ? prev : merged);
           }
-        }, { limit: 500, ...options });
+        }, options);
       case FIREBASE_COLLECTIONS.STAFF_PAYOUTS:
         return SubscriptionManager.subscribe<StaffPayout>(FIREBASE_COLLECTIONS.STAFF_PAYOUTS, (items) => {
           if (Array.isArray(items)) {
             loadedCollectionsRef.current.add(STORAGE_KEYS.STAFF_PAYOUTS);
-            setStaffPayouts(prev => areArraysEqual(prev, items) ? prev : items);
+            const merged = mergeQueuedWrites<StaffPayout>(FIREBASE_COLLECTIONS.STAFF_PAYOUTS, items);
+            setStaffPayouts(prev => areArraysEqual(prev, merged) ? prev : merged);
           }
         });
       case FIREBASE_COLLECTIONS.STAFF_MEMBERS:
@@ -766,6 +771,8 @@ export default function App() {
       STORAGE_KEYS.CREDITS,
       STORAGE_KEYS.CREDIT_PAYMENTS,
       STORAGE_KEYS.STAFF_PAYOUTS,
+      STORAGE_KEYS.SEAMSTRESSES,
+      STORAGE_KEYS.SEAMSTRESS_PAYMENTS,
       STORAGE_KEYS.MAINTENANCE,
       STORAGE_KEYS.CAISSE_CLOSURES,
       STORAGE_KEYS.ACTIVITY_LOGS
@@ -792,7 +799,11 @@ export default function App() {
       STORAGE_KEYS.EXPENSES, 
       STORAGE_KEYS.SUPPLIERS, 
       STORAGE_KEYS.CREDITS,
-      STORAGE_KEYS.CREDIT_PAYMENTS
+      STORAGE_KEYS.CREDIT_PAYMENTS,
+      STORAGE_KEYS.STAFF_PAYOUTS,
+      STORAGE_KEYS.STAFF_MEMBERS,
+      STORAGE_KEYS.SEAMSTRESSES,
+      STORAGE_KEYS.SEAMSTRESS_PAYMENTS
     ],
     credits: [
       STORAGE_KEYS.CREDITS,
@@ -818,6 +829,7 @@ export default function App() {
       STORAGE_KEYS.CREDITS,
       STORAGE_KEYS.CREDIT_PAYMENTS,
       STORAGE_KEYS.STAFF_PAYOUTS,
+      STORAGE_KEYS.SEAMSTRESS_PAYMENTS,
       STORAGE_KEYS.MAINTENANCE
     ],
     customers: [],
@@ -836,6 +848,8 @@ export default function App() {
       FIREBASE_COLLECTIONS.CREDITS,
       FIREBASE_COLLECTIONS.CREDIT_PAYMENTS,
       FIREBASE_COLLECTIONS.STAFF_PAYOUTS,
+      FIREBASE_COLLECTIONS.SEAMSTRESSES,
+      FIREBASE_COLLECTIONS.SEAMSTRESS_PAYMENTS,
       FIREBASE_COLLECTIONS.MAINTENANCE,
       FIREBASE_COLLECTIONS.CAISSE_CLOSURES,
       FIREBASE_COLLECTIONS.ACTIVITY_LOGS
@@ -862,7 +876,11 @@ export default function App() {
       FIREBASE_COLLECTIONS.EXPENSES, 
       FIREBASE_COLLECTIONS.SUPPLIERS, 
       FIREBASE_COLLECTIONS.CREDITS,
-      FIREBASE_COLLECTIONS.CREDIT_PAYMENTS
+      FIREBASE_COLLECTIONS.CREDIT_PAYMENTS,
+      FIREBASE_COLLECTIONS.STAFF_PAYOUTS,
+      FIREBASE_COLLECTIONS.STAFF_MEMBERS,
+      FIREBASE_COLLECTIONS.SEAMSTRESSES,
+      FIREBASE_COLLECTIONS.SEAMSTRESS_PAYMENTS
     ],
     credits: [
       FIREBASE_COLLECTIONS.CREDITS,
@@ -888,6 +906,7 @@ export default function App() {
       FIREBASE_COLLECTIONS.CREDITS,
       FIREBASE_COLLECTIONS.CREDIT_PAYMENTS,
       FIREBASE_COLLECTIONS.STAFF_PAYOUTS,
+      FIREBASE_COLLECTIONS.SEAMSTRESS_PAYMENTS,
       FIREBASE_COLLECTIONS.MAINTENANCE
     ],
     customers: [],
@@ -1199,6 +1218,7 @@ export default function App() {
       ensureCollectionLoaded(STORAGE_KEYS.EXPENSES);
       ensureCollectionLoaded(STORAGE_KEYS.CREDITS);
       ensureCollectionLoaded(STORAGE_KEYS.STAFF_PAYOUTS);
+      ensureCollectionLoaded(STORAGE_KEYS.STAFF_MEMBERS);
       ensureCollectionLoaded(STORAGE_KEYS.MAINTENANCE);
       ensureCollectionLoaded(STORAGE_KEYS.RENTALS);
       ensureCollectionLoaded(STORAGE_KEYS.CAISSE_CLOSURES);
@@ -1209,6 +1229,7 @@ export default function App() {
         subscribeToCollection(FIREBASE_COLLECTIONS.EXPENSES),
         subscribeToCollection(FIREBASE_COLLECTIONS.CREDITS),
         subscribeToCollection(FIREBASE_COLLECTIONS.STAFF_PAYOUTS),
+        subscribeToCollection(FIREBASE_COLLECTIONS.STAFF_MEMBERS),
         subscribeToCollection(FIREBASE_COLLECTIONS.SEAMSTRESSES),
         subscribeToCollection(FIREBASE_COLLECTIONS.SEAMSTRESS_PAYMENTS)
       ];
@@ -1587,9 +1608,10 @@ export default function App() {
           }));
         }
       }
-      return prev.map(r => r.id === id ? { ...r, ...updatedData } : r);
+      const stamped = { ...updatedData, updatedAt: new Date().toISOString() };
+      return prev.map(r => r.id === id ? { ...r, ...stamped } : r);
     });
-    updateItemInFirebase(FIREBASE_COLLECTIONS.RENTALS, id, updatedData);
+    updateItemInFirebase(FIREBASE_COLLECTIONS.RENTALS, id, { ...updatedData, updatedAt: new Date().toISOString() });
 
     const fundLabel = (updatedData as any).fundSource === 'general' ? 'الصندوق العام (الخزينة)' : 'صندوق اليوم (الدرج)';
     addActivityLog({
@@ -2328,7 +2350,12 @@ export default function App() {
       createdAt: new Date().toISOString()
     };
 
-    setCreditPayments(prev => [payment, ...prev]);
+    setCreditPayments(prev => {
+      if (prev.some(p => p.id === payment.id)) return prev;
+      return [payment, ...prev];
+    });
+    loadedCollectionsRef.current.add(STORAGE_KEYS.CREDIT_PAYMENTS);
+    queueFailedWrite(FIREBASE_COLLECTIONS.CREDIT_PAYMENTS, payment as unknown as Record<string, any> & { id: string });
     saveItemToFirebase(FIREBASE_COLLECTIONS.CREDIT_PAYMENTS, payment);
 
     // الأثر على الصندوق العام (إضافة عند التحصيل من الزبون، خصم عند الدفع للمورد)
@@ -2339,12 +2366,13 @@ export default function App() {
 
     // دين مورد مرتبط بمصروف شراء → تحديث المدفوع والمتبقي في المصروف أيضاً
     if (credit.supplierDebt && credit.relatedExpenseId) {
+      const updatedAt = new Date().toISOString();
       setExpenses(prev => prev.map(exp => {
         if (exp.id !== credit.relatedExpenseId) return exp;
         const currentPaid = exp.paidAmount !== undefined ? exp.paidAmount : exp.amount;
         const newPaid = currentPaid + amount;
         const newCredit = Math.max(0, (exp.creditAmount || 0) - amount);
-        const updates = { paidAmount: newPaid, amount: exp.seamstressId ? exp.amount : newPaid, creditAmount: newCredit };
+        const updates = { paidAmount: newPaid, amount: exp.seamstressId ? exp.amount : newPaid, creditAmount: newCredit, updatedAt };
         updateItemInFirebase(FIREBASE_COLLECTIONS.EXPENSES, exp.id, updates);
         return { ...exp, ...updates };
       }));
@@ -2370,6 +2398,162 @@ export default function App() {
       showToast(`تم تسجيل دفعة ${amount.toLocaleString()} دج • المتبقي: ${remaining.toLocaleString()} دج`);
     }
   }, [credits, creditPayments, expenses, addActivityLog, showToast]);
+
+  // تسديد فاتورة خياطة حتى لو فُقد سجل الدين المرتبط بها سابقاً (يُعاد إنشاؤه تلقائياً لتوثيق الدفعة)
+  const handleSettleSeamstressInvoice = useCallback((
+    invoice: Expense,
+    paymentData: { amount: number; date: string; fundSource: FundSource; note?: string }
+  ) => {
+    const existingCredit = credits.find(c => c.relatedExpenseId === invoice.id);
+    if (existingCredit) {
+      handleSettleCredit(existingCredit.id, paymentData);
+      return;
+    }
+
+    const amount = Number(paymentData?.amount) || 0;
+    const currentDebt = Math.max(
+      Number(invoice.creditAmount) || 0,
+      Math.max(0, (Number(invoice.totalInvoiceAmount) || 0) - (Number(invoice.paidAmount ?? invoice.amount) || 0))
+    );
+    if (amount <= 0 || amount > currentDebt) {
+      showToast('أدخل مبلغاً صحيحاً لا يتجاوز الدين المتبقي');
+      return;
+    }
+
+    const fundSource: FundSource = paymentData?.fundSource === 'general' ? 'general' : 'daily';
+    const paymentDate = (paymentData?.date || new Date().toISOString().split('T')[0]).substring(0, 10);
+    const nowIso = new Date().toISOString();
+
+    const recoveredCredit: Credit = {
+      id: generateId(),
+      name: invoice.supplierName || 'خياطة',
+      phone: invoice.supplierPhone || '',
+      type: 'دين للخياطة',
+      desc: `متبقي فاتورة خياطة: ${invoice.goodsDescription || invoice.desc}`,
+      amount: currentDebt,
+      date: invoice.date || nowIso,
+      relatedExpenseId: invoice.id,
+      seamstressId: invoice.seamstressId,
+      supplierDebt: true,
+      supplierName: invoice.supplierName,
+      goodsDescription: invoice.goodsDescription,
+      totalInvoiceAmount: invoice.totalInvoiceAmount,
+      paidAmount: invoice.paidAmount ?? invoice.amount,
+    };
+
+    const payment: CreditPayment = {
+      id: generateId(),
+      creditId: recoveredCredit.id,
+      amount,
+      date: paymentDate,
+      fundSource,
+      note: paymentData?.note,
+      createdAt: nowIso,
+    };
+
+    setCredits(prev => [recoveredCredit, ...prev]);
+    loadedCollectionsRef.current.add(STORAGE_KEYS.CREDITS);
+    queueFailedWrite(FIREBASE_COLLECTIONS.CREDITS, recoveredCredit as unknown as Record<string, any> & { id: string });
+    saveItemToFirebase(FIREBASE_COLLECTIONS.CREDITS, recoveredCredit);
+
+    setCreditPayments(prev => [payment, ...prev]);
+    loadedCollectionsRef.current.add(STORAGE_KEYS.CREDIT_PAYMENTS);
+    queueFailedWrite(FIREBASE_COLLECTIONS.CREDIT_PAYMENTS, payment as unknown as Record<string, any> & { id: string });
+    saveItemToFirebase(FIREBASE_COLLECTIONS.CREDIT_PAYMENTS, payment);
+
+    if (fundSource === 'general') {
+      setGeneralFundBalance(prev => Math.round((prev - amount) * 100) / 100);
+    }
+
+    setExpenses(prev => prev.map(exp => {
+      if (exp.id !== invoice.id) return exp;
+      const currentPaid = exp.paidAmount !== undefined ? exp.paidAmount : exp.amount;
+      const newPaid = currentPaid + amount;
+      const newCredit = Math.max(0, currentDebt - amount);
+      const updates = { paidAmount: newPaid, amount: exp.amount, creditAmount: newCredit, updatedAt: nowIso };
+      updateItemInFirebase(FIREBASE_COLLECTIONS.EXPENSES, exp.id, updates);
+      return { ...exp, ...updates };
+    }));
+
+    const remaining = Math.max(0, currentDebt - amount);
+    addActivityLog({
+      actionType: 'payment',
+      category: 'credits',
+      title: 'تسديد كريدي خياطة',
+      details: `دفع ${amount.toLocaleString()} دج إلى ${recoveredCredit.name} بتاريخ ${paymentDate} — ${fundSource === 'general' ? 'الصندوق العام (الخزينة)' : 'صندوق اليوم (الدرج)'}${remaining > 0 ? ` • المتبقي: ${remaining.toLocaleString()} دج` : ' • تسديد كامل'}`,
+      amount
+    });
+
+    showToast(
+      remaining <= 0
+        ? `تم تسديد ${amount.toLocaleString()} دج للخياطة ${recoveredCredit.name} بالكامل`
+        : `تم تسجيل دفعة ${amount.toLocaleString()} دج • المتبقي: ${remaining.toLocaleString()} دج`
+    );
+  }, [credits, handleSettleCredit, addActivityLog, showToast]);
+
+  const handleDeleteCreditPayment = useCallback((paymentId: string) => {
+    setConfirmDelete({
+      title: 'حذف دفعة التسديد',
+      message: 'هل تريد حذف هذه الدفعة؟ سيعاد مبلغها إلى الدين المتبقي ويُعكس أثرها على الصندوق.',
+      onConfirm: () => {
+        const target = creditPayments.find(p => p.id === paymentId);
+        const parentCredit = credits.find(c =>
+          (target?.creditId && c.id === target.creditId) ||
+          (Array.isArray(c.payments) && c.payments.some(p => p?.id === paymentId))
+        );
+        const embeddedPayment = !target && parentCredit?.payments
+          ? parentCredit.payments.find(p => p?.id === paymentId)
+          : undefined;
+        const paymentObj = target || embeddedPayment;
+        const amount = Number(paymentObj?.amount) || 0;
+
+        if (paymentObj && parentCredit && paymentObj.fundSource === 'general' && amount > 0) {
+          const effect = generalFundEffectOfPayment(parentCredit, amount);
+          setGeneralFundBalance(prev => Math.round((prev - effect) * 100) / 100);
+        }
+
+        if (parentCredit?.supplierDebt && parentCredit.relatedExpenseId && amount > 0) {
+          const updatedAt = new Date().toISOString();
+          setExpenses(prev => prev.map(exp => {
+            if (exp.id !== parentCredit.relatedExpenseId) return exp;
+            const currentPaid = exp.paidAmount !== undefined ? exp.paidAmount : exp.amount;
+            const newPaid = Math.max(0, currentPaid - amount);
+            const invoiceTotal = Number(exp.totalInvoiceAmount) || 0;
+            const newCredit = invoiceTotal > 0
+              ? Math.max(0, invoiceTotal - newPaid)
+              : (Number(exp.creditAmount) || 0) + amount;
+            const updates = {
+              paidAmount: newPaid,
+              amount: exp.seamstressId ? exp.amount : newPaid,
+              creditAmount: newCredit,
+              updatedAt
+            };
+            updateItemInFirebase(FIREBASE_COLLECTIONS.EXPENSES, exp.id, updates);
+            return { ...exp, ...updates };
+          }));
+        }
+
+        setCreditPayments(prev => prev.filter(p => p.id !== paymentId));
+        if (parentCredit && Array.isArray(parentCredit.payments) && parentCredit.payments.some(p => p?.id === paymentId)) {
+          const filteredEmbedded = parentCredit.payments.filter(p => p?.id !== paymentId);
+          setCredits(prev => prev.map(c => c.id === parentCredit.id ? { ...c, payments: filteredEmbedded } : c));
+          updateItemInFirebase(FIREBASE_COLLECTIONS.CREDITS, parentCredit.id, { payments: filteredEmbedded });
+        }
+        clearQueuedWrite(FIREBASE_COLLECTIONS.CREDIT_PAYMENTS, paymentId);
+        deleteItemFromFirebase(FIREBASE_COLLECTIONS.CREDIT_PAYMENTS, paymentId);
+
+        addActivityLog({
+          actionType: 'delete',
+          category: 'credits',
+          title: 'حذف دفعة تسديد دين',
+          details: `حذف دفعة بقيمة ${amount.toLocaleString()} دج${parentCredit ? ` (${parentCredit.name})` : ''}`
+        });
+
+        showToast('تم حذف دفعة التسديد وتحديث المتبقي');
+        setConfirmDelete(null);
+      }
+    });
+  }, [creditPayments, credits, addActivityLog, showToast]);
 
   const handleDeleteCredit = useCallback((id: string) => {
     const target = credits.find(c => c.id === id);
@@ -2466,9 +2650,28 @@ export default function App() {
 
   const handleAddStaffPayout = useCallback((data: any, deductedAbsenceIds?: string[]) => {
     const payoutId = generateId();
-    const newPayout: StaffPayout = { ...data, id: payoutId };
+    const amount = Number(data.amount) || 0;
+    const fundSource: FundSource = data.fundSource === 'general' ? 'general' : 'daily';
+    const payoutDate = (data.date || new Date().toISOString().split('T')[0]).slice(0, 10);
+    const nowIso = data.createdAt || new Date().toISOString();
+
+    const newPayout: StaffPayout = {
+      ...data,
+      id: payoutId,
+      amount,
+      date: payoutDate,
+      fundSource,
+      createdAt: nowIso
+    };
+
     setStaffPayouts(prev => [newPayout, ...prev]);
+    loadedCollectionsRef.current.add(STORAGE_KEYS.STAFF_PAYOUTS);
+    queueFailedWrite(FIREBASE_COLLECTIONS.STAFF_PAYOUTS, newPayout as unknown as Record<string, any> & { id: string });
     saveItemToFirebase(FIREBASE_COLLECTIONS.STAFF_PAYOUTS, newPayout);
+
+    if (fundSource === 'general' && amount > 0) {
+      setGeneralFundBalance(prev => Math.round((prev - amount) * 100) / 100);
+    }
 
     if (deductedAbsenceIds && deductedAbsenceIds.length > 0) {
       setStaffAbsences(prev => prev.map(a => {
@@ -2480,19 +2683,29 @@ export default function App() {
       }));
     }
 
+    const fundLabel = fundSource === 'general' ? 'الصندوق العام (الخزينة)' : 'صندوق اليوم (الدرج)';
     addActivityLog({
       actionType: 'payment',
       category: 'staff',
       title: 'صرف راتب أو دفعة لعامل',
-      details: `صرف مبلغ ${data.amount} دج للعامل ${data.name}`,
-      amount: data.amount
+      details: `صرف مبلغ ${amount.toLocaleString()} دج للعامل ${data.name} بتاريخ ${payoutDate} — المصدر: ${fundLabel}`,
+      amount
     });
 
-    showToast('تم صرف الراتب وتطبيق خصم الغيابات بنجاح');
-  }, []);
+    showToast(`تم تسجيل دفعة ${amount.toLocaleString()} دج للعامل/ة ${data.name}`);
+  }, [addActivityLog, showToast]);
 
   const handleDeleteStaffPayout = useCallback((id: string) => {
+    const target = staffPayouts.find(p => p.id === id);
+    if (target && target.fundSource === 'general') {
+      const amount = Number(target.amount) || 0;
+      if (amount > 0) {
+        setGeneralFundBalance(prev => Math.round((prev + amount) * 100) / 100);
+      }
+    }
+
     setStaffPayouts(prev => prev.filter(p => p.id !== id));
+    clearQueuedWrite(FIREBASE_COLLECTIONS.STAFF_PAYOUTS, id);
     deleteItemFromFirebase(FIREBASE_COLLECTIONS.STAFF_PAYOUTS, id);
 
     setStaffAbsences(prev => prev.map(a => {
@@ -2507,11 +2720,11 @@ export default function App() {
       actionType: 'delete',
       category: 'staff',
       title: 'حذف سجل راتب',
-      details: `حذف دفعة أو راتب عامل`
+      details: `حذف دفعة أو راتب عامل${target ? ` (${target.name} - ${Number(target.amount || 0).toLocaleString()} دج)` : ''}`
     });
 
-    showToast('تم حذف سجل الراتب');
-  }, []);
+    showToast('تم حذف سجل الراتب وتحديث الصندوق');
+  }, [staffPayouts, addActivityLog, showToast]);
 
   const handleAddStaffMember = useCallback((data: any) => {
     const newMember: StaffMember = { ...data, id: generateId() };
@@ -2840,6 +3053,7 @@ export default function App() {
         credits={credits}
         creditPayments={creditPayments}
         staffPayouts={staffPayouts}
+        staffMembers={staffMembers}
         maintenanceOrders={maintenanceOrders}
         caisseClosures={caisseClosures}
         suppliers={suppliers}
@@ -2905,6 +3119,8 @@ export default function App() {
         onDeleteSeamstress={handleDeleteSeamstress}
         onAddSeamstressPayment={handleAddSeamstressPayment}
         onDeleteSeamstressPayment={handleDeleteSeamstressPayment}
+        onSettleSeamstressInvoice={handleSettleSeamstressInvoice}
+        onDeleteCreditPayment={handleDeleteCreditPayment}
         partnersFocus={partnersFocus}
         onOpenSeamstressAccounts={handleOpenSeamstressAccounts}
       />
@@ -3027,7 +3243,8 @@ export default function App() {
             onDeleteStaffMember={handleDeleteStaffMember}
             onAddAbsence={handleAddAbsence}
             onDeleteAbsence={handleDeleteAbsence}
-            hideFinances={hideFinances} 
+            hideFinances={hideFinances}
+            generalFundBalance={generalFundBalance}
           />
         </Modal>
       )}
@@ -3253,8 +3470,9 @@ export default function App() {
             rentals={rentals}
             sales={sales}
             expenses={expenses}
-            credits={credits}
+            credits={attachCreditPayments(credits, creditPayments)}
             staffPayouts={staffPayouts}
+            staffMembers={staffMembers}
             maintenanceOrders={maintenanceOrders}
             caisseClosures={caisseClosures}
             seamstressPayments={seamstressPayments}
