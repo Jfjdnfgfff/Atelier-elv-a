@@ -1,5 +1,8 @@
 import React, { useState, useMemo } from 'react';
-import { StaffMember, StaffPayout, StaffAbsence } from '../types';
+import { StaffMember, StaffPayout, StaffAbsence, FundSource } from '../types';
+import { FundSourcePicker } from './FundSourcePicker';
+import { matchesPersonQuery } from '../utils/personSearch';
+import { normalizeSearchText } from '../utils/searchIndexCore';
 import { 
   User, 
   Calendar, 
@@ -18,7 +21,10 @@ import {
   Briefcase,
   Banknote,
   Percent,
-  Sparkles
+  Sparkles,
+  Landmark,
+  Wallet,
+  Search
 } from 'lucide-react';
 import { buildSimplePrintHtml, openPrintInterface } from '../utils/printInterface';
 
@@ -34,6 +40,7 @@ interface StaffMemberLedgerModalProps {
   onAddAbsence: (data: Omit<StaffAbsence, 'id'>) => void;
   onDeleteAbsence: (id: string) => void;
   hideFinances?: boolean;
+  generalFundBalance?: number;
 }
 
 export type LedgerItem = {
@@ -61,19 +68,42 @@ export const StaffMemberLedgerModal: React.FC<StaffMemberLedgerModalProps> = ({
   onDeletePayout,
   onAddAbsence,
   onDeleteAbsence,
-  hideFinances
+  hideFinances,
+  generalFundBalance = 0
 }) => {
+  const todayStr = useMemo(() => new Date().toISOString().split('T')[0], []);
+  const shiftDateStr = (base: string, deltaDays: number): string => {
+    const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(base);
+    if (!m) return base;
+    const dt = new Date(Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3]) + deltaDays));
+    return dt.toISOString().split('T')[0];
+  };
+
   // Filters
   const [periodFilter, setPeriodFilter] = useState<'all' | 'daily' | 'monthly'>('all');
-  const [selectedDate, setSelectedDate] = useState<string>(new Date().toISOString().split('T')[0]);
-  const [selectedMonth, setSelectedMonth] = useState<string>(new Date().toISOString().slice(0, 7)); // YYYY-MM
+  const [selectedDate, setSelectedDate] = useState<string>(todayStr);
+  const [selectedMonth, setSelectedMonth] = useState<string>(todayStr.slice(0, 7)); // YYYY-MM
   const [categoryFilter, setCategoryFilter] = useState<string>('all');
   const [searchQuery, setSearchQuery] = useState('');
+  const [memberSearchQuery, setMemberSearchQuery] = useState('');
+
+  const matchingMembers = useMemo(() => {
+    if (!memberSearchQuery.trim()) return allMembers;
+    return allMembers.filter(m =>
+      matchesPersonQuery(memberSearchQuery, {
+        names: [m.name],
+        phones: [m.phone],
+        extras: [m.role],
+      })
+    );
+  }, [allMembers, memberSearchQuery]);
 
   // Quick Action Modal States inside Ledger
   const [quickAction, setQuickAction] = useState<'payout' | 'advance' | 'bonus' | 'absence' | null>(null);
   const [quickAmount, setQuickAmount] = useState<number | ''>('');
   const [quickNotes, setQuickNotes] = useState('');
+  const [quickDate, setQuickDate] = useState<string>(todayStr);
+  const [quickFundSource, setQuickFundSource] = useState<FundSource>('daily');
   const [quickAbsenceDays, setQuickAbsenceDays] = useState<number>(1);
   const [quickAbsenceReason, setQuickAbsenceReason] = useState('غياب غير مبرر');
 
@@ -83,16 +113,18 @@ export const StaffMemberLedgerModal: React.FC<StaffMemberLedgerModalProps> = ({
 
   // Collect all transactions for this member
   const memberPayouts = useMemo(() => {
+    const memberNorm = normalizeSearchText(member.name);
     return staffPayouts.filter(p => 
       p.staffId === member.id || 
-      (p.name && p.name.trim().toLowerCase() === member.name.trim().toLowerCase())
+      (Boolean(memberNorm) && normalizeSearchText(p.name || '') === memberNorm)
     );
   }, [staffPayouts, member]);
 
   const memberAbsences = useMemo(() => {
+    const memberNorm = normalizeSearchText(member.name);
     return staffAbsences.filter(a => 
       a.staffId === member.id || 
-      (a.staffName && a.staffName.trim().toLowerCase() === member.name.trim().toLowerCase())
+      (Boolean(memberNorm) && normalizeSearchText(a.staffName || '') === memberNorm)
     );
   }, [staffAbsences, member]);
 
@@ -233,7 +265,7 @@ export const StaffMemberLedgerModal: React.FC<StaffMemberLedgerModalProps> = ({
       onAddAbsence({
         staffId: member.id,
         staffName: member.name,
-        date: selectedDate || new Date().toISOString().split('T')[0],
+        date: quickDate || todayStr,
         daysCount: quickAbsenceDays,
         reason: quickAbsenceReason,
         deductionAmount: deduction,
@@ -253,7 +285,9 @@ export const StaffMemberLedgerModal: React.FC<StaffMemberLedgerModalProps> = ({
         amount,
         baseAmount: amount,
         type: typeName,
-        date: new Date().toISOString(),
+        date: quickDate || todayStr,
+        fundSource: quickFundSource,
+        createdAt: new Date().toISOString(),
         notes: quickNotes.trim() || undefined
       });
     }
@@ -316,22 +350,45 @@ export const StaffMemberLedgerModal: React.FC<StaffMemberLedgerModalProps> = ({
             </div>
           </div>
 
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             {allMembers.length > 1 && (
-              <select
-                value={member.id}
-                onChange={(e) => {
-                  const target = allMembers.find(m => m.id === e.target.value);
-                  if (target) onSelectMember(target);
-                }}
-                className="bg-slate-800 hover:bg-slate-700 text-white text-xs font-medium py-1.5 px-3 rounded-xl border border-slate-700 outline-none cursor-pointer"
-              >
-                {allMembers.map(m => (
-                  <option key={m.id} value={m.id} className="text-slate-900 bg-white">
-                    {m.name} ({m.role})
-                  </option>
-                ))}
-              </select>
+              <div className="flex items-center gap-1.5">
+                <div className="relative">
+                  <Search className="w-3.5 h-3.5 text-slate-400 absolute right-2.5 top-2 pointer-events-none" />
+                  <input
+                    type="text"
+                    value={memberSearchQuery}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      setMemberSearchQuery(val);
+                      if (val.trim()) {
+                        const found = allMembers.find(m =>
+                          matchesPersonQuery(val, { names: [m.name], phones: [m.phone], extras: [m.role] })
+                        );
+                        if (found && found.id !== member.id) {
+                          onSelectMember(found);
+                        }
+                      }
+                    }}
+                    placeholder="بحث بالاسم أو الهاتف..."
+                    className="w-36 sm:w-44 bg-slate-800 text-white placeholder:text-slate-400 text-xs font-medium py-1.5 pr-8 pl-2 rounded-xl border border-slate-700 outline-none focus:border-slate-500"
+                  />
+                </div>
+                <select
+                  value={member.id}
+                  onChange={(e) => {
+                    const target = allMembers.find(m => m.id === e.target.value);
+                    if (target) onSelectMember(target);
+                  }}
+                  className="bg-slate-800 hover:bg-slate-700 text-white text-xs font-medium py-1.5 px-3 rounded-xl border border-slate-700 outline-none cursor-pointer"
+                >
+                  {(matchingMembers.length > 0 ? matchingMembers : allMembers).map(m => (
+                    <option key={m.id} value={m.id} className="text-slate-900 bg-white">
+                      {m.name}{m.phone ? ` (${m.phone})` : ''} — {m.role}
+                    </option>
+                  ))}
+                </select>
+              </div>
             )}
 
             <button
@@ -488,7 +545,18 @@ export const StaffMemberLedgerModal: React.FC<StaffMemberLedgerModalProps> = ({
               </div>
 
               {quickAction === 'absence' ? (
-                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                <div className="grid grid-cols-1 sm:grid-cols-4 gap-2.5">
+                  <div>
+                    <label className="block text-[10px] font-medium text-slate-600 mb-1">تاريخ الغياب *</label>
+                    <input
+                      type="date"
+                      required
+                      value={quickDate}
+                      onChange={(e) => setQuickDate(e.target.value)}
+                      className="w-full bg-white border border-slate-200 rounded-xl px-3 py-2 text-xs font-bold font-mono text-slate-900 focus:outline-none focus:border-slate-800"
+                    />
+                  </div>
+
                   <div>
                     <label className="block text-[10px] font-medium text-slate-600 mb-1">عدد أيام الغياب</label>
                     <input
@@ -527,39 +595,83 @@ export const StaffMemberLedgerModal: React.FC<StaffMemberLedgerModalProps> = ({
                   </div>
                 </div>
               ) : (
-                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
-                  <div>
-                    <label className="block text-[10px] font-medium text-slate-600 mb-1">المبلغ (دج) *</label>
-                    <input
-                      type="number"
-                      min="100"
-                      required
-                      value={quickAmount}
-                      onChange={(e) => setQuickAmount(e.target.value === '' ? '' : Number(e.target.value))}
-                      placeholder="5000"
-                      className="w-full bg-white border border-slate-200 rounded-xl px-3 py-2 text-xs font-bold font-mono text-slate-900 focus:outline-none focus:border-slate-800"
-                    />
+                <div className="space-y-3">
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                    <div>
+                      <label className="block text-[10px] font-medium text-slate-600 mb-1">المبلغ (دج) *</label>
+                      <input
+                        type="number"
+                        min="1"
+                        required
+                        value={quickAmount}
+                        onChange={(e) => setQuickAmount(e.target.value === '' ? '' : Number(e.target.value))}
+                        placeholder="5000"
+                        className="w-full bg-white border border-slate-200 rounded-xl px-3 py-2 text-xs font-bold font-mono text-slate-900 focus:outline-none focus:border-slate-800"
+                      />
+                    </div>
+
+                    <div>
+                      <div className="flex items-center justify-between mb-1">
+                        <label className="block text-[10px] font-medium text-slate-600">تاريخ الدفع *</label>
+                        <div className="flex gap-1">
+                          <button
+                            type="button"
+                            onClick={() => setQuickDate(todayStr)}
+                            className={`px-1.5 py-0.5 rounded text-[9px] font-bold border ${
+                              quickDate === todayStr ? 'bg-slate-900 text-white border-slate-900' : 'bg-white text-slate-600 border-slate-200'
+                            }`}
+                          >
+                            اليوم
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setQuickDate(shiftDateStr(todayStr, -1))}
+                            className={`px-1.5 py-0.5 rounded text-[9px] font-bold border ${
+                              quickDate === shiftDateStr(todayStr, -1) ? 'bg-slate-900 text-white border-slate-900' : 'bg-white text-slate-600 border-slate-200'
+                            }`}
+                          >
+                            أمس
+                          </button>
+                        </div>
+                      </div>
+                      <input
+                        type="date"
+                        required
+                        value={quickDate}
+                        onChange={(e) => setQuickDate(e.target.value)}
+                        className="w-full bg-white border border-slate-200 rounded-xl px-3 py-2 text-xs font-bold font-mono text-slate-900 focus:outline-none focus:border-slate-800"
+                      />
+                    </div>
+
+                    <div>
+                      <label className="block text-[10px] font-medium text-slate-600 mb-1">ملاحظات / بيان</label>
+                      <input
+                        type="text"
+                        value={quickNotes}
+                        onChange={(e) => setQuickNotes(e.target.value)}
+                        placeholder="مثال: تسليف أسبوعي، مكافأة عيد..."
+                        className="w-full bg-white border border-slate-200 rounded-xl px-3 py-2 text-xs font-medium text-slate-900 focus:outline-none focus:border-slate-800"
+                      />
+                    </div>
                   </div>
 
-                  <div>
-                    <label className="block text-[10px] font-medium text-slate-600 mb-1">ملاحظات / بيان</label>
-                    <input
-                      type="text"
-                      value={quickNotes}
-                      onChange={(e) => setQuickNotes(e.target.value)}
-                      placeholder="مثال: تسليف أسبوعي، مكافأة عيد..."
-                      className="w-full bg-white border border-slate-200 rounded-xl px-3 py-2 text-xs font-medium text-slate-900 focus:outline-none focus:border-slate-800"
-                    />
-                  </div>
+                  <FundSourcePicker
+                    value={quickFundSource}
+                    onChange={setQuickFundSource}
+                    generalFundBalance={generalFundBalance}
+                    amount={quickAmount}
+                    question="من أين يخرج هذا المبلغ للعامل؟ *"
+                    compact
+                  />
 
-                  <div className="flex items-end">
-                    <button
-                      type="submit"
-                      className="w-full py-2.5 bg-slate-900 hover:bg-slate-800 text-white rounded-xl text-xs font-bold shadow-xs transition-colors"
-                    >
-                      تأكيد وتسجيل العملية
-                    </button>
-                  </div>
+                  <button
+                    type="submit"
+                    className={`w-full py-2.5 text-white rounded-xl text-xs font-bold shadow-xs transition-colors ${
+                      quickFundSource === 'general' ? 'bg-indigo-600 hover:bg-indigo-700' : 'bg-slate-900 hover:bg-slate-800'
+                    }`}
+                  >
+                    تأكيد وتسجيل العملية — خصم من {quickFundSource === 'general' ? 'الصندوق العام (الخزينة)' : 'صندوق اليوم (الدرج)'}
+                  </button>
                 </div>
               )}
             </form>
@@ -650,15 +762,26 @@ export const StaffMemberLedgerModal: React.FC<StaffMemberLedgerModalProps> = ({
                       </div>
 
                       <div>
-                        <div className="flex items-center gap-2">
+                        <div className="flex items-center gap-2 flex-wrap">
                           <span className="font-semibold text-xs text-slate-900">{item.title}</span>
                           <span className="text-[10px] font-medium px-2 py-0.5 rounded-md bg-slate-100 text-slate-700 border border-slate-200/60">
                             {isAbsence ? (item.isDeducted ? 'مخصوم' : 'معلق للخصم') : item.category}
                           </span>
+                          {!isAbsence && item.rawPayout && (
+                            <span className={`text-[10px] font-bold px-2 py-0.5 rounded-md border flex items-center gap-1 ${
+                              item.rawPayout.fundSource === 'general'
+                                ? 'bg-indigo-50 text-indigo-700 border-indigo-200'
+                                : 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                            }`}>
+                              {item.rawPayout.fundSource === 'general'
+                                ? <><Landmark className="w-3 h-3" /><span>الصندوق العام</span></>
+                                : <><Wallet className="w-3 h-3" /><span>صندوق اليوم</span></>}
+                            </span>
+                          )}
                         </div>
 
                         <div className="flex flex-wrap items-center gap-2 text-[11px] text-slate-500 mt-0.5 font-normal">
-                          <span className="font-mono">{new Date(item.date).toLocaleDateString('ar-DZ')} {item.date.includes('T') ? new Date(item.date).toLocaleTimeString('ar-DZ', { hour: '2-digit', minute: '2-digit' }) : ''}</span>
+                          <span className="font-mono">{item.date.slice(0, 10)}</span>
                           {item.details && <span>• {item.details}</span>}
                           {item.notes && <span className="text-slate-700">• ملاحظة: {item.notes}</span>}
                         </div>

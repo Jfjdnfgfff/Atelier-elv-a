@@ -260,7 +260,9 @@ export interface StaffPayout {
   absencesCount?: number;
   type: string;
   date: string;
+  fundSource?: FundSource; // من أين خُصم المبلغ: صندوق اليوم (الدرج) أو الصندوق العام (الخزينة)
   notes?: string;
+  createdAt?: string;
 }
 
 export interface CustomerProfile {

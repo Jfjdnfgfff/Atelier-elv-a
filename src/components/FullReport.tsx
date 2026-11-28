@@ -6,12 +6,16 @@ import {
   Expense, 
   Credit, 
   StaffPayout, 
+  StaffMember,
   MaintenanceOrder, 
   DailyCaisseClosure,
   SeamstressPayment,
   Seamstress
 } from '../types';
 import type { InventoryAggregate } from '../utils/inventoryAggregate';
+import { collectAllSeamstressesRecordedPayments } from '../utils/seamstressCredit';
+import { matchesPersonQuery } from '../utils/personSearch';
+import { normalizeSearchText } from '../utils/searchIndexCore';
 import { downloadElementAsPng } from '../utils/pngDownload';
 import { openPrintInterface } from '../utils/printInterface';
 import { 
@@ -41,6 +45,7 @@ interface FullReportProps {
   expenses: Expense[];
   credits: Credit[];
   staffPayouts: StaffPayout[];
+  staffMembers?: StaffMember[];
   maintenanceOrders?: MaintenanceOrder[];
   caisseClosures?: DailyCaisseClosure[];
   seamstressPayments?: SeamstressPayment[];
@@ -60,6 +65,7 @@ export const FullReport: React.FC<FullReportProps> = React.memo(({
   expenses = [],
   credits = [],
   staffPayouts = [],
+  staffMembers = [],
   maintenanceOrders = [],
   caisseClosures = [],
   seamstressPayments = [],
@@ -145,9 +151,18 @@ export const FullReport: React.FC<FullReportProps> = React.memo(({
     return staffPayouts.filter(p => isDateInRange(p.date));
   }, [staffPayouts, isDateInRange]);
 
+  const allSeamstressRecordedPayments = useMemo(() => {
+    return collectAllSeamstressesRecordedPayments({
+      seamstresses,
+      seamstressPayments,
+      expenses,
+      credits
+    });
+  }, [seamstresses, seamstressPayments, expenses, credits]);
+
   const filteredSeamstressPayments = useMemo(() => {
-    return seamstressPayments.filter(p => isDateInRange(p.date));
-  }, [seamstressPayments, isDateInRange]);
+    return allSeamstressRecordedPayments.filter(p => isDateInRange(p.date));
+  }, [allSeamstressRecordedPayments, isDateInRange]);
 
   const filteredTailoring = useMemo(() => {
     return maintenanceOrders.filter(o => isDateInRange(o.receivedDate || o.createdAt));
@@ -196,12 +211,15 @@ export const FullReport: React.FC<FullReportProps> = React.memo(({
     const totalExpenses = filteredExpenses.reduce((sum, e) => sum + Number(e.amount || 0), 0);
     const totalStaffPayouts = filteredStaffPayouts.reduce((sum, p) => sum + Number(p.amount || 0), 0);
     const totalSeamstressPayments = filteredSeamstressPayments.reduce((sum, p) => sum + Number(p.amount || 0), 0);
-    // لا حساب تلقائي لأتعاب أو متبقٍّ للخياطات: الدفعات تُسجَّل بمبلغ يدوي فقط.
+    // الدفعة الأولى على الفاتورة محتسبة أصلاً ضمن totalExpenses (e.amount)، فلا نكررها في totalOutflow
+    const seamstressOutflowOutsideExpenses = filteredSeamstressPayments
+      .filter(p => p.kind !== 'invoice_initial')
+      .reduce((sum, p) => sum + Number(p.amount || 0), 0);
     const totalCustomerCredits = filteredCredits.filter(c => !c.supplierDebt).reduce((sum, c) => sum + Number(c.amount || 0), 0);
     const totalSupplierDebts = filteredCredits.filter(c => c.supplierDebt).reduce((sum, c) => sum + Number(c.amount || 0), 0);
 
     const grossInflow = totalRentalIncome + totalSalesPaid + totalTailoringRevenue;
-    const totalOutflow = totalExpenses + totalStaffPayouts + totalSeamstressPayments;
+    const totalOutflow = totalExpenses + totalStaffPayouts + seamstressOutflowOutsideExpenses;
     const netProfit = (totalRentalIncome + totalSalesProfit + totalTailoringNet) - totalOutflow;
 
     const localStockQty = clothes.reduce((sum, c) => sum + (c.stock || 0), 0);
@@ -279,25 +297,20 @@ export const FullReport: React.FC<FullReportProps> = React.memo(({
         }
       }
       if (!searchTerm) return true;
-      const term = searchTerm.toLowerCase();
-      return (
-        r.customerName?.toLowerCase().includes(term) ||
-        r.customerPhone?.includes(term) ||
-        r.itemName?.toLowerCase().includes(term) ||
-        r.notes?.toLowerCase().includes(term)
-      );
+      return matchesPersonQuery(searchTerm, {
+        names: [r.customerName, r.itemName, r.notes],
+        phones: [r.customerPhone, r.customerIdNumber],
+      });
     });
   }, [filteredRentals, rentalStatusFilter, searchTerm, todayStr]);
 
   const searchedSales = useMemo(() => {
     return filteredSales.filter(s => {
       if (!searchTerm) return true;
-      const term = searchTerm.toLowerCase();
-      return (
-        s.customerName?.toLowerCase().includes(term) ||
-        s.customerPhone?.includes(term) ||
-        s.items?.some(i => i.name?.toLowerCase().includes(term))
-      );
+      return matchesPersonQuery(searchTerm, {
+        names: [s.customerName, ...(s.items || []).map(i => i.name)],
+        phones: [s.customerPhone],
+      });
     });
   }, [filteredSales, searchTerm]);
 
@@ -305,54 +318,57 @@ export const FullReport: React.FC<FullReportProps> = React.memo(({
     return filteredExpenses.filter(e => {
       if (expenseCategoryFilter !== 'all' && e.category !== expenseCategoryFilter) return false;
       if (!searchTerm) return true;
-      const term = searchTerm.toLowerCase();
-      return (
-        e.desc?.toLowerCase().includes(term) ||
-        e.category?.toLowerCase().includes(term) ||
-        e.supplierName?.toLowerCase().includes(term)
-      );
+      return matchesPersonQuery(searchTerm, {
+        names: [e.desc, e.category, e.supplierName, e.goodsDescription],
+      });
     });
   }, [filteredExpenses, expenseCategoryFilter, searchTerm]);
 
   const searchedTailoring = useMemo(() => {
     if (!searchTerm) return filteredTailoring;
-    const term = searchTerm.toLowerCase();
     return filteredTailoring.filter(o =>
-      o.customerName?.toLowerCase().includes(term) ||
-      o.itemName?.toLowerCase().includes(term) ||
-      o.orderNumber?.toLowerCase().includes(term) ||
-      o.tailorName?.toLowerCase().includes(term)
+      matchesPersonQuery(searchTerm, {
+        names: [o.customerName, o.itemName, o.orderNumber, o.tailorName],
+        phones: [o.customerPhone],
+      })
     );
   }, [filteredTailoring, searchTerm]);
 
   const searchedCredits = useMemo(() => {
     if (!searchTerm) return filteredCredits;
-    const term = searchTerm.toLowerCase();
     return filteredCredits.filter(c =>
-      c.name?.toLowerCase().includes(term) ||
-      c.phone?.includes(term) ||
-      c.desc?.toLowerCase().includes(term)
+      matchesPersonQuery(searchTerm, {
+        names: [c.name, c.desc, c.type],
+        phones: [c.phone],
+      })
     );
   }, [filteredCredits, searchTerm]);
 
   const searchedStaff = useMemo(() => {
     if (!searchTerm) return filteredStaffPayouts;
-    const term = searchTerm.toLowerCase();
-    return filteredStaffPayouts.filter(p =>
-      p.name?.toLowerCase().includes(term) ||
-      p.type?.toLowerCase().includes(term) ||
-      p.notes?.toLowerCase().includes(term)
-    );
-  }, [filteredStaffPayouts, searchTerm]);
+    return filteredStaffPayouts.filter(p => {
+      const m = staffMembers.find(
+        s => s.id === p.staffId || normalizeSearchText(s.name) === normalizeSearchText(p.name || '')
+      );
+      return matchesPersonQuery(searchTerm, {
+        names: [p.name, m?.name, p.type, p.notes, m?.role],
+        phones: [m?.phone],
+      });
+    });
+  }, [filteredStaffPayouts, staffMembers, searchTerm]);
 
   const searchedSeamstressPayments = useMemo(() => {
     if (!searchTerm) return filteredSeamstressPayments;
-    const term = searchTerm.toLowerCase();
-    return filteredSeamstressPayments.filter(p =>
-      p.seamstressName?.toLowerCase().includes(term) ||
-      p.note?.toLowerCase().includes(term)
-    );
-  }, [filteredSeamstressPayments, searchTerm]);
+    return filteredSeamstressPayments.filter(p => {
+      const s = seamstresses.find(
+        sm => sm.id === p.seamstressId || normalizeSearchText(sm.name) === normalizeSearchText(p.seamstressName || '')
+      );
+      return matchesPersonQuery(searchTerm, {
+        names: [p.seamstressName, s?.name, p.note],
+        phones: [s?.phone],
+      });
+    });
+  }, [filteredSeamstressPayments, seamstresses, searchTerm]);
 
   const searchedClothes = useMemo(() => {
     if (!searchTerm) return clothes;
@@ -1028,6 +1044,7 @@ export const FullReport: React.FC<FullReportProps> = React.memo(({
                     <th className="p-2.5">التاريخ</th>
                     <th className="p-2.5">اسم الموظف</th>
                     <th className="p-2.5">نوع الدفعة</th>
+                    <th className="p-2.5">مصدر الدفع</th>
                     <th className="p-2.5">الخصومات / المكافآت</th>
                     <th className="p-2.5">ملاحظات</th>
                     <th className="p-2.5 text-left">المبلغ الصافي المدفوع</th>
@@ -1036,7 +1053,7 @@ export const FullReport: React.FC<FullReportProps> = React.memo(({
                 <tbody className="divide-y divide-slate-200 bg-white">
                   {searchedStaff.length === 0 ? (
                     <tr>
-                      <td colSpan={6} className="p-4 text-center text-slate-400 font-bold">
+                      <td colSpan={7} className="p-4 text-center text-slate-400 font-bold">
                         لا توجد دفعات رواتب مسجلة في هذه الفترة
                       </td>
                     </tr>
@@ -1048,6 +1065,15 @@ export const FullReport: React.FC<FullReportProps> = React.memo(({
                         <td className="p-2">
                           <span className="px-2 py-0.5 rounded-md text-[10px] font-bold bg-slate-100 text-slate-800">
                             {p.type || 'راتب'}
+                          </span>
+                        </td>
+                        <td className="p-2">
+                          <span className={`px-2 py-0.5 rounded-md text-[10px] font-bold border ${
+                            p.fundSource === 'general'
+                              ? 'bg-indigo-50 text-indigo-700 border-indigo-200'
+                              : 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                          }`}>
+                            {p.fundSource === 'general' ? 'الصندوق العام' : 'صندوق اليوم'}
                           </span>
                         </td>
                         <td className="p-2 text-slate-600 text-[11px]">
@@ -1112,7 +1138,22 @@ export const FullReport: React.FC<FullReportProps> = React.memo(({
                     searchedSeamstressPayments.map(p => (
                       <tr key={p.id} className="hover:bg-slate-50/80">
                         <td className="p-2 font-mono text-slate-600 text-[11px]">{p.date?.slice(0, 10)}</td>
-                        <td className="p-2 font-bold text-slate-900">{p.seamstressName}</td>
+                        <td className="p-2 font-bold text-slate-900">
+                          <span>{p.seamstressName}</span>
+                          <span className={`mr-1.5 px-1.5 py-0.5 rounded text-[9px] font-bold border ${
+                            p.kind === 'credit_settlement'
+                              ? 'bg-teal-50 text-teal-700 border-teal-200'
+                              : p.kind === 'invoice_initial'
+                              ? 'bg-amber-50 text-amber-800 border-amber-200'
+                              : 'bg-slate-100 text-slate-700 border-slate-200'
+                          }`}>
+                            {p.kind === 'credit_settlement'
+                              ? 'تسديد دين فاتورة'
+                              : p.kind === 'invoice_initial'
+                              ? 'دفعة فاتورة'
+                              : 'دفعة مستقلة'}
+                          </span>
+                        </td>
                         <td className="p-2">
                           <span className={`px-2 py-0.5 rounded-md text-[10px] font-bold border ${
                             p.fundSource === 'general'

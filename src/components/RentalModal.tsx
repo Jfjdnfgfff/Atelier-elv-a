@@ -51,19 +51,32 @@ export const RentalModal: React.FC<RentalModalProps> = ({
   const [customerPhone, setCustomerPhone] = useState(rental?.customerPhone || '');
   const [customerIdNumber, setCustomerIdNumber] = useState(rental?.customerIdNumber || '');
   
-  const today = new Date().toISOString().split('T')[0];
+  const today = (() => {
+    const now = new Date();
+    const y = now.getFullYear();
+    const m = String(now.getMonth() + 1).padStart(2, '0');
+    const d = String(now.getDate()).padStart(2, '0');
+    return `${y}-${m}-${d}`;
+  })();
+
+  const parseDateUtcMs = (dateStr: string | undefined): number | null => {
+    if (!dateStr) return null;
+    const clean = dateStr.trim().slice(0, 10);
+    const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(clean);
+    if (!match) return null;
+    return Date.UTC(Number(match[1]), Number(match[2]) - 1, Number(match[3]));
+  };
 
   const addDays = (baseDate: string, days: number) => {
-    const d = new Date(baseDate || today);
-    d.setDate(d.getDate() + Number(days));
-    return d.toISOString().split('T')[0];
+    const baseMs = parseDateUtcMs(baseDate || today) ?? parseDateUtcMs(today)!;
+    return new Date(baseMs + Number(days) * 86400000).toISOString().split('T')[0];
   };
 
   const getDaysDiff = (date1: string, date2: string) => {
-    const d1 = new Date(date1);
-    const d2 = new Date(date2);
-    const diffTime = d1.getTime() - d2.getTime();
-    return Math.max(0, Math.round(diffTime / (1000 * 60 * 60 * 24)));
+    const d1 = parseDateUtcMs(date1);
+    const d2 = parseDateUtcMs(date2);
+    if (d1 === null || d2 === null) return 0;
+    return Math.max(0, Math.round((d1 - d2) / 86400000));
   };
 
   const [startDate, setStartDate] = useState(rental?.startDate || today);
@@ -120,8 +133,8 @@ export const RentalModal: React.FC<RentalModalProps> = ({
     const newStart = addDays(today, safeDays);
     setStartDate(newStart);
     setExpectedReturnDate(addDays(newStart, durationDays));
-    if (safeDays > 0 && !rental) {
-      setBookingType('reserved');
+    if (!rental) {
+      setBookingType(safeDays > 0 ? 'reserved' : 'active');
     }
   };
 
@@ -132,19 +145,26 @@ export const RentalModal: React.FC<RentalModalProps> = ({
   };
 
   const handleStartDateChange = (newDateStr: string) => {
+    if (!newDateStr) return;
     setStartDate(newDateStr);
     const diff = getDaysDiff(newDateStr, today);
     setDaysUntilStart(diff);
     setExpectedReturnDate(addDays(newDateStr, durationDays));
-    if (newDateStr > today && !rental) {
-      setBookingType('reserved');
+    if (!rental) {
+      setBookingType(newDateStr > today ? 'reserved' : 'active');
     }
   };
 
   const handleExpectedReturnDateChange = (newDateStr: string) => {
+    if (!newDateStr) return;
     setExpectedReturnDate(newDateStr);
-    const diff = Math.max(1, getDaysDiff(newDateStr, startDate));
-    setDurationDays(diff);
+    if (newDateStr < startDate) {
+      setStartDate(newDateStr);
+      setDurationDays(1);
+    } else {
+      const diff = Math.max(1, getDaysDiff(newDateStr, startDate));
+      setDurationDays(diff);
+    }
   };
   
   const selectedItem = clothes.find(c => c.id === selectedItemId);

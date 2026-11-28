@@ -267,6 +267,7 @@ export const CaisseView: React.FC<CaisseViewProps> = React.memo(({
     dateCreditPaymentsCount,
     dateStaffPayouts,
     dateStaffPayoutsPaid,
+    dateStaffPayoutsGeneral,
     dateSeamstressPayments,
     dateSeamstressPaymentsPaid,
     dateSeamstressPaymentsGeneral,
@@ -540,21 +541,30 @@ export const CaisseView: React.FC<CaisseViewProps> = React.memo(({
       });
     });
 
-    // Credit settlements (customer collections = inflow, supplier payments = outflow)
+    const seamstressInvoiceIds = new Set(expenses.filter(e => e.seamstressId).map(e => e.id));
+
+    // Credit settlements (customer collections = inflow, supplier/seamstress payments = outflow)
     credits.forEach(c => {
       const payments = c.payments;
       if (!Array.isArray(payments)) return;
+      const isSeamstressDebt = Boolean(
+        c.seamstressId || c.type === 'دين للخياطة' || (c.relatedExpenseId && seamstressInvoiceIds.has(c.relatedExpenseId))
+      );
       payments.forEach(p => {
         const isSupplierDebt = !!c.supplierDebt;
         list.push({
           id: `${c.id}_${p.id}`,
           type: 'creditPayment',
-          typeLabel: isSupplierDebt ? 'تسديد دين مورد' : 'تحصيل دين زبون',
+          typeLabel: isSeamstressDebt
+            ? 'تسديد كريدي خياطة'
+            : isSupplierDebt
+            ? 'تسديد دين مورد'
+            : 'تحصيل دين زبون',
           date: p.date || '',
           time: '',
           direction: isSupplierDebt ? 'outflow' : 'inflow',
           title: c.name,
-          subtitle: `${isSupplierDebt ? 'دفعة للمورد' : 'تحصيل من الزبون'} • ${c.desc || c.type} • المصدر: ${p.fundSource === 'general' ? 'الصندوق العام (الخزينة)' : 'صندوق اليوم (الدرج)'}`,
+          subtitle: `${isSeamstressDebt ? 'دفعة للخياطة' : isSupplierDebt ? 'دفعة للمورد' : 'تحصيل من الزبون'} • ${c.desc || c.type} • المصدر: ${p.fundSource === 'general' ? 'الصندوق العام (الخزينة)' : 'صندوق اليوم (الدرج)'}`,
           amount: Number(p.amount) || 0,
           originalItem: c
         });
@@ -585,17 +595,17 @@ export const CaisseView: React.FC<CaisseViewProps> = React.memo(({
     staffPayouts.forEach(p => {
       const d = p.date || '';
       const datePart = d.includes('T') ? d.split('T')[0] : (d.split(' ')[0] || '');
-      const timePart = d.includes('T') ? d.split('T')[1]?.substring(0, 5) : '';
+      const timePart = (p.createdAt || d).includes('T') ? (p.createdAt || d).split('T')[1]?.substring(0, 5) : '';
       const amount = Number(p.amount || 0);
       list.push({
         id: p.id,
         type: 'staffPayout',
-        typeLabel: 'أجور/سلفة',
+        typeLabel: p.fundSource === 'general' ? 'أجور/سلفة (خزينة)' : 'أجور/سلفة',
         date: datePart,
         time: timePart,
         direction: 'outflow',
         title: p.name,
-        subtitle: `${p.type === 'advance' ? 'سلفة على الراتب' : 'صرف راتب شهري'} ${p.notes ? `• ${p.notes}` : ''}`,
+        subtitle: `${p.type || 'راتب'} ${p.notes ? `• ${p.notes}` : ''} • المصدر: ${p.fundSource === 'general' ? 'الصندوق العام (الخزينة)' : 'صندوق اليوم (الدرج)'}`,
         amount,
         originalItem: p
       });
@@ -628,7 +638,14 @@ export const CaisseView: React.FC<CaisseViewProps> = React.memo(({
   // Filtered transactions for Transactions Tab
   const filteredTransactions = useMemo(() => {
     return allTransactions.filter(tx => {
-      if (txTypeFilter !== 'all' && tx.type !== txTypeFilter) return false;
+      if (txTypeFilter !== 'all') {
+        const matchesSeamstressFilter =
+          txTypeFilter === 'seamstressPayment' &&
+          (tx.type === 'seamstressPayment' ||
+            tx.typeLabel === 'تسديد كريدي خياطة' ||
+            (tx.type === 'expense' && tx.originalItem?.seamstressId && tx.amount > 0));
+        if (!matchesSeamstressFilter && tx.type !== txTypeFilter) return false;
+      }
       if (txDirectionFilter !== 'all' && tx.direction !== txDirectionFilter) return false;
       if (txDateFilter && tx.date !== txDateFilter) return false;
       if (txSearch.trim()) {
@@ -1683,11 +1700,14 @@ export const CaisseView: React.FC<CaisseViewProps> = React.memo(({
                   </div>
 
                   <div className="bg-white p-2.5 rounded-xl border border-slate-200/80 text-xs">
-                    <div className="text-slate-500 font-medium">أجور وسلفيات العمال:</div>
+                    <div className="text-slate-500 font-medium">أجور وسلفيات العمال (من الدرج):</div>
                     <div className="font-bold text-rose-600 font-mono text-sm mt-0.5">
                       -{dateStaffPayoutsPaid.toLocaleString()} دج
                     </div>
-                    <div className="text-[10px] text-slate-400 mt-0.5">{dateStaffPayouts.length} دفعة عمال</div>
+                    <div className="text-[10px] text-slate-400 mt-0.5">
+                      {dateStaffPayouts.length} دفعة عمال
+                      {dateStaffPayoutsGeneral > 0 ? ` • +${dateStaffPayoutsGeneral.toLocaleString()} دج من الصندوق العام` : ''}
+                    </div>
                   </div>
 
                   <div className="bg-white p-2.5 rounded-xl border border-slate-200/80 text-xs">
@@ -1758,10 +1778,19 @@ export const CaisseView: React.FC<CaisseViewProps> = React.memo(({
                         <div key={p.id} className="p-2 flex justify-between items-center hover:bg-slate-50 transition-colors group">
                           <div className="flex-1 min-w-0 pr-1">
                             <span className="font-semibold text-slate-800 block truncate">{p.name}</span>
-                            <span className="text-[10px] text-slate-400">({p.type === 'advance' ? 'سلفة' : 'راتب'}) {p.notes}</span>
+                            <span className="text-[10px] text-slate-400 flex items-center gap-1.5 flex-wrap">
+                              <span>({p.type || 'راتب'}) {p.notes}</span>
+                              <span className={`px-1.5 py-0.5 rounded-md font-bold border ${
+                                p.fundSource === 'general'
+                                  ? 'bg-indigo-50 text-indigo-700 border-indigo-200'
+                                  : 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                              }`}>
+                                {p.fundSource === 'general' ? 'من الصندوق العام (لا يخصم من الدرج)' : 'من صندوق اليوم'}
+                              </span>
+                            </span>
                           </div>
                           <div className="flex items-center gap-2 shrink-0">
-                            <span className="font-mono font-bold text-rose-600">
+                            <span className={`font-mono font-bold ${p.fundSource === 'general' ? 'text-indigo-600' : 'text-rose-600'}`}>
                               -{Number(p.amount).toLocaleString()} دج
                             </span>
                             {onDeleteStaffPayout && (
