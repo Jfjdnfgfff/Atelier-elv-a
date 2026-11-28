@@ -5,7 +5,7 @@ import { FundSourcePicker } from './FundSourcePicker';
 import { StaffMemberLedgerModal } from './StaffMemberLedgerModal';
 import { matchesPersonQuery } from '../utils/personSearch';
 import { normalizeSearchText } from '../utils/searchIndexCore';
-import { Banknote, Calendar, Users, History, AlertCircle, Check, UserPlus, X, Plus, ChevronLeft, Search, Sparkles, Landmark, Wallet, Phone, Pencil } from 'lucide-react';
+import { Banknote, Calendar, Users, History, AlertCircle, Check, UserPlus, X, Plus, ChevronLeft, ChevronRight, Search, Sparkles, Landmark, Wallet, Phone, Pencil } from 'lucide-react';
 
 interface StaffPayoutsModalProps {
   staffPayouts: StaffPayout[];
@@ -36,7 +36,13 @@ export const StaffPayoutsModal: React.FC<StaffPayoutsModalProps> = ({
   hideFinances,
   generalFundBalance = 0
 }) => {
-  const todayStr = useMemo(() => new Date().toISOString().split('T')[0], []);
+  const todayStr = useMemo(() => {
+    const now = new Date();
+    const y = now.getFullYear();
+    const m = String(now.getMonth() + 1).padStart(2, '0');
+    const d = String(now.getDate()).padStart(2, '0');
+    return `${y}-${m}-${d}`;
+  }, []);
   const shiftDateStr = (base: string, deltaDays: number): string => {
     const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(base);
     if (!m) return base;
@@ -44,12 +50,18 @@ export const StaffPayoutsModal: React.FC<StaffPayoutsModalProps> = ({
     return dt.toISOString().split('T')[0];
   };
   const firstOfMonthStr = `${todayStr.slice(0, 7)}-01`;
+  const thisMonthPrefix = todayStr.slice(0, 7);
 
   const [activeTab, setActiveTab] = useState<'payout' | 'absences' | 'staff' | 'history'>('payout');
   const [inspectingMember, setInspectingMember] = useState<StaffMember | null>(null);
   const [searchQuery, setSearchQuery] = useState('');
   const [isManualStaffMode, setIsManualStaffMode] = useState(false);
   const [editingStaffId, setEditingStaffId] = useState<string | null>(null);
+
+  // فلتر التاريخ في سجل خلاص العمال والرواتب
+  const [historyDateMode, setHistoryDateMode] = useState<'all' | 'today' | 'yesterday' | 'this_month' | 'custom_month' | 'custom_day'>('all');
+  const [historyCustomDay, setHistoryCustomDay] = useState<string>(todayStr);
+  const [historyCustomMonth, setHistoryCustomMonth] = useState<string>(thisMonthPrefix);
 
   // Payout Form States
   const [selectedStaffId, setSelectedStaffId] = useState<string>(staffMembers[0]?.id || '');
@@ -65,7 +77,7 @@ export const StaffPayoutsModal: React.FC<StaffPayoutsModalProps> = ({
 
   // Absence Form States
   const [absStaffId, setAbsStaffId] = useState<string>(staffMembers[0]?.id || '');
-  const [absDate, setAbsDate] = useState<string>(new Date().toISOString().split('T')[0]);
+  const [absDate, setAbsDate] = useState<string>(todayStr);
   const [absDaysCount, setAbsDaysCount] = useState<number>(1);
   const [absReason, setAbsReason] = useState<string>('غياب غير مبرر');
   const [absCustomReason, setAbsCustomReason] = useState<string>('');
@@ -76,6 +88,7 @@ export const StaffPayoutsModal: React.FC<StaffPayoutsModalProps> = ({
   const [newStaffPhone, setNewStaffPhone] = useState('');
   const [newStaffSalary, setNewStaffSalary] = useState<number | ''>(35000);
   const [newStaffWorkDays, setNewStaffWorkDays] = useState<number>(26);
+  const [newStaffJoinDate, setNewStaffJoinDate] = useState<string>(todayStr);
 
   // ربط العامل المسجل بأي دفعة أو غياب بالمعرف أو بالاسم المطبّع (لإيجاد رقم الهاتف دائماً)
   const resolveStaffMember = React.useCallback(
@@ -104,16 +117,24 @@ export const StaffPayoutsModal: React.FC<StaffPayoutsModalProps> = ({
   }, [staffMembers, searchQuery]);
 
   const filteredPayouts = useMemo(() => {
-    if (!searchQuery.trim()) return staffPayouts;
+    const yesterdayStr = shiftDateStr(todayStr, -1);
     return staffPayouts.filter(p => {
+      const pDay = (p.date || '').trim().slice(0, 10);
+      if (historyDateMode === 'today' && pDay !== todayStr) return false;
+      if (historyDateMode === 'yesterday' && pDay !== yesterdayStr) return false;
+      if (historyDateMode === 'this_month' && pDay.slice(0, 7) !== thisMonthPrefix) return false;
+      if (historyDateMode === 'custom_month' && historyCustomMonth && pDay.slice(0, 7) !== historyCustomMonth) return false;
+      if (historyDateMode === 'custom_day' && historyCustomDay && pDay !== historyCustomDay) return false;
+
+      if (!searchQuery.trim()) return true;
       const m = resolveStaffMember(p.staffId, p.name);
       return matchesPersonQuery(searchQuery, {
         names: [p.name, m?.name],
         phones: [m?.phone],
-        extras: [p.type, p.notes, m?.role],
+        extras: [p.type, p.notes, m?.role, pDay],
       });
     });
-  }, [staffPayouts, searchQuery, resolveStaffMember]);
+  }, [staffPayouts, searchQuery, resolveStaffMember, historyDateMode, historyCustomDay, historyCustomMonth, todayStr, thisMonthPrefix]);
 
   const filteredAbsences = useMemo(() => {
     if (!searchQuery.trim()) return staffAbsences;
@@ -264,6 +285,7 @@ export const StaffPayoutsModal: React.FC<StaffPayoutsModalProps> = ({
         baseSalary: salary,
         workDaysPerMonth: days,
         dailyRate: Math.round(salary / days),
+        joinDate: newStaffJoinDate || todayStr,
       });
       setEditingStaffId(null);
     } else {
@@ -275,12 +297,13 @@ export const StaffPayoutsModal: React.FC<StaffPayoutsModalProps> = ({
         salaryType: 'monthly',
         workDaysPerMonth: days,
         dailyRate: Math.round(salary / days),
-        joinDate: new Date().toISOString().split('T')[0]
+        joinDate: newStaffJoinDate || todayStr
       });
     }
 
     setNewStaffName('');
     setNewStaffPhone('');
+    setNewStaffJoinDate(todayStr);
   };
 
   const handleStartEditStaff = (s: StaffMember) => {
@@ -290,6 +313,7 @@ export const StaffPayoutsModal: React.FC<StaffPayoutsModalProps> = ({
     setNewStaffPhone(s.phone || '');
     setNewStaffSalary(s.baseSalary || 35000);
     setNewStaffWorkDays(s.workDaysPerMonth || 26);
+    setNewStaffJoinDate((s.joinDate || '').slice(0, 10) || todayStr);
     setActiveTab('staff');
   };
 
@@ -457,7 +481,7 @@ export const StaffPayoutsModal: React.FC<StaffPayoutsModalProps> = ({
               )}
             </div>
 
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
               <div>
                 <label className="block text-[10px] font-bold text-slate-500 mb-1">اختر العامل/ة المسجل/ة</label>
                 <select
@@ -492,7 +516,7 @@ export const StaffPayoutsModal: React.FC<StaffPayoutsModalProps> = ({
               )}
 
               <div>
-                <label className="block text-[10px] font-bold text-slate-500 mb-1">نوع الدفعة</label>
+                <label className="block text-[10px] font-bold text-slate-500 mb-1">نوع الدفعة / الخلاص</label>
                 <select
                   value={payoutType}
                   onChange={(e) => setPayoutType(e.target.value)}
@@ -504,6 +528,75 @@ export const StaffPayoutsModal: React.FC<StaffPayoutsModalProps> = ({
                   <option value="مكافأة">مكافأة</option>
                   <option value="تسوية غيابات وحساب">تسوية غيابات وحساب</option>
                 </select>
+              </div>
+
+              <div className={!selectedStaffId ? 'sm:col-span-3' : ''}>
+                <div className="flex items-center justify-between gap-1 mb-1">
+                  <label className="text-[10px] font-bold text-emerald-800 flex items-center gap-1">
+                    <Calendar className="w-3.5 h-3.5 text-emerald-600" />
+                    <span>تاريخ خلاص / صرف الدفعة *</span>
+                  </label>
+                  <div className="flex items-center gap-1">
+                    <button
+                      type="button"
+                      onClick={() => setPayoutDate(todayStr)}
+                      className={`px-1.5 py-0.5 rounded-md text-[9px] font-bold border transition-all ${
+                        payoutDate === todayStr
+                          ? 'bg-emerald-700 text-white border-emerald-700'
+                          : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-100'
+                      }`}
+                    >
+                      اليوم
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setPayoutDate(shiftDateStr(todayStr, -1))}
+                      className={`px-1.5 py-0.5 rounded-md text-[9px] font-bold border transition-all ${
+                        payoutDate === shiftDateStr(todayStr, -1)
+                          ? 'bg-emerald-700 text-white border-emerald-700'
+                          : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-100'
+                      }`}
+                    >
+                      أمس
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setPayoutDate(firstOfMonthStr)}
+                      className={`px-1.5 py-0.5 rounded-md text-[9px] font-bold border transition-all ${
+                        payoutDate === firstOfMonthStr
+                          ? 'bg-emerald-700 text-white border-emerald-700'
+                          : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-100'
+                      }`}
+                    >
+                      أول الشهر
+                    </button>
+                  </div>
+                </div>
+                <div className="flex items-center gap-1">
+                  <button
+                    type="button"
+                    onClick={() => setPayoutDate(shiftDateStr(payoutDate || todayStr, -1))}
+                    title="اليوم السابق"
+                    className="p-2 bg-white hover:bg-slate-100 border border-emerald-200 rounded-xl text-slate-700 transition-colors"
+                  >
+                    <ChevronRight className="w-3.5 h-3.5" />
+                  </button>
+                  <input
+                    type="date"
+                    required
+                    value={payoutDate}
+                    onChange={(e) => setPayoutDate(e.target.value)}
+                    className="flex-1 bg-emerald-50/50 border border-emerald-300 rounded-xl px-2.5 py-2 text-xs font-bold font-mono text-slate-900 focus:bg-white focus:outline-none focus:border-emerald-700"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setPayoutDate(shiftDateStr(payoutDate || todayStr, 1))}
+                    title="اليوم التالي"
+                    className="p-2 bg-white hover:bg-slate-100 border border-emerald-200 rounded-xl text-slate-700 transition-colors"
+                  >
+                    <ChevronLeft className="w-3.5 h-3.5" />
+                  </button>
+                </div>
               </div>
             </div>
 
@@ -602,61 +695,6 @@ export const StaffPayoutsModal: React.FC<StaffPayoutsModalProps> = ({
             </div>
 
             <div className="bg-white p-3.5 rounded-xl border border-slate-200 space-y-3">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="flex items-center gap-1.5">
-                  <Calendar className="w-4 h-4 text-slate-600" />
-                  <label className="text-xs font-bold text-slate-800">تاريخ صرف الدفعة / الراتب *</label>
-                </div>
-                <div className="flex flex-wrap items-center gap-1">
-                  <button
-                    type="button"
-                    onClick={() => setPayoutDate(todayStr)}
-                    className={`px-2 py-0.5 rounded-lg text-[10px] font-bold border transition-all ${
-                      payoutDate === todayStr
-                        ? 'bg-slate-900 text-white border-slate-900'
-                        : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100'
-                    }`}
-                  >
-                    اليوم
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setPayoutDate(shiftDateStr(todayStr, -1))}
-                    className={`px-2 py-0.5 rounded-lg text-[10px] font-bold border transition-all ${
-                      payoutDate === shiftDateStr(todayStr, -1)
-                        ? 'bg-slate-900 text-white border-slate-900'
-                        : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100'
-                    }`}
-                  >
-                    أمس
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setPayoutDate(firstOfMonthStr)}
-                    className={`px-2 py-0.5 rounded-lg text-[10px] font-bold border transition-all ${
-                      payoutDate === firstOfMonthStr
-                        ? 'bg-slate-900 text-white border-slate-900'
-                        : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100'
-                    }`}
-                  >
-                    أول الشهر
-                  </button>
-                </div>
-              </div>
-
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 items-center">
-                <input
-                  type="date"
-                  required
-                  value={payoutDate}
-                  onChange={(e) => setPayoutDate(e.target.value)}
-                  className="w-full bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 text-xs font-bold font-mono text-slate-900 focus:outline-none focus:border-slate-800"
-                />
-                <span className="text-[11px] text-slate-500 font-medium">
-                  تُسجل الدفعة في هذا التاريخ بالضبط وتظهر تلقائياً في سجل المصاريف والكاس.
-                </span>
-              </div>
-
               <FundSourcePicker
                 value={payoutFundSource}
                 onChange={setPayoutFundSource}
@@ -664,13 +702,19 @@ export const StaffPayoutsModal: React.FC<StaffPayoutsModalProps> = ({
                 amount={netPayoutAmount}
                 question="من أين يخرج مبلغ دفعة العامل؟ *"
                 dailyHint={`سيُخصم مبلغ ${netPayoutAmount.toLocaleString()} دج من صندوق اليوم (الدرج) بتاريخ ${payoutDate}.`}
-                generalHint={`سيُخصم مبلغ ${netPayoutAmount.toLocaleString()} دج مباشرة من الصندوق العام (الخزينة) دون التأثير على درج اليوم.`}
+                generalHint={`سيُخصم مبلغ ${netPayoutAmount.toLocaleString()} دج مباشرة من الصندوق العام (الخزينة) بتاريخ ${payoutDate} دون التأثير على درج اليوم.`}
               />
             </div>
 
             <div className="flex items-center justify-between p-3.5 bg-slate-100 border border-slate-200 rounded-xl">
               <div>
-                <span className="text-xs font-bold text-slate-900 block">الصافي المستحق للدفع (Net Payout):</span>
+                <span className="text-xs font-bold text-slate-900 flex items-center gap-2 flex-wrap">
+                  <span>الصافي المستحق للدفع (Net Payout):</span>
+                  <span className="inline-flex items-center gap-1 text-[10px] font-mono bg-white text-emerald-800 border border-emerald-200 px-2 py-0.5 rounded-md">
+                    <Calendar className="w-3 h-3 text-emerald-600" />
+                    {payoutDate}
+                  </span>
+                </span>
                 <span className="text-[10px] text-slate-500">
                   الأساسي ({Number(baseAmount) || 0}) - غيابات ({absenceDeduction}) - سلفيات ({advancesDeduction}) + مكافأة ({bonusAmount})
                 </span>
@@ -689,7 +733,7 @@ export const StaffPayoutsModal: React.FC<StaffPayoutsModalProps> = ({
             >
               {payoutFundSource === 'general' ? <Landmark className="w-4 h-4" /> : <Wallet className="w-4 h-4" />}
               <span>
-                تأكيد صرف المبلغ — خصم من {payoutFundSource === 'general' ? 'الصندوق العام (الخزينة)' : 'صندوق اليوم (الدرج)'}
+                تأكيد خلاص المبلغ بتاريخ ({payoutDate}) — خصم من {payoutFundSource === 'general' ? 'الصندوق العام (الخزينة)' : 'صندوق اليوم (الدرج)'}
               </span>
             </button>
           </div>
@@ -907,7 +951,7 @@ export const StaffPayoutsModal: React.FC<StaffPayoutsModalProps> = ({
               </div>
             </div>
 
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
               <div>
                 <label className="block text-[10px] font-bold text-slate-500 mb-1">الراتب الأساسي الشهري (دج) *</label>
                 <input
@@ -932,6 +976,17 @@ export const StaffPayoutsModal: React.FC<StaffPayoutsModalProps> = ({
                   onChange={(e) => setNewStaffWorkDays(Number(e.target.value))}
                   placeholder="26"
                   className="w-full bg-white border border-slate-200 rounded-xl px-3 py-2 text-xs font-bold focus:outline-none focus:border-slate-800"
+                />
+              </div>
+
+              <div>
+                <label className="block text-[10px] font-bold text-slate-500 mb-1">تاريخ بداية العمل</label>
+                <input
+                  type="date"
+                  required
+                  value={newStaffJoinDate}
+                  onChange={(e) => setNewStaffJoinDate(e.target.value)}
+                  className="w-full bg-white border border-slate-200 rounded-xl px-3 py-2 text-xs font-bold font-mono text-slate-900 focus:outline-none focus:border-slate-800"
                 />
               </div>
             </div>
@@ -970,6 +1025,14 @@ export const StaffPayoutsModal: React.FC<StaffPayoutsModalProps> = ({
                 const daily = Math.round(s.baseSalary / days);
                 const absences = staffAbsences.filter(a => a.staffId === s.id);
                 const pendingCount = absences.filter(a => !a.isDeducted).reduce((sum, a) => sum + (a.daysCount || 1), 0);
+                const normMemberName = normalizeSearchText(s.name);
+                const memberPayoutsList = staffPayouts.filter(
+                  p => p.staffId === s.id || (Boolean(normMemberName) && normalizeSearchText(p.name || '') === normMemberName)
+                );
+                const latestPayoutDate = memberPayoutsList.reduce((latest, p) => {
+                  const d = (p.date || '').slice(0, 10);
+                  return d > latest ? d : latest;
+                }, '');
 
                 return (
                   <div 
@@ -993,9 +1056,28 @@ export const StaffPayoutsModal: React.FC<StaffPayoutsModalProps> = ({
                               {s.phone}
                             </span>
                           )}
+                          {s.joinDate && (
+                            <span className="inline-flex items-center gap-1 font-mono bg-slate-50 text-slate-600 px-1.5 py-0.5 rounded border border-slate-200/70">
+                              <Calendar className="w-2.5 h-2.5 text-slate-400" />
+                              بداية: {s.joinDate.slice(0, 10)}
+                            </span>
+                          )}
                         </div>
                       </div>
                       <div className="flex items-center gap-1">
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setIsManualStaffMode(false);
+                            setSelectedStaffId(s.id);
+                            setActiveTab('payout');
+                          }}
+                          className="text-[10px] font-bold text-emerald-800 bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 px-2 py-1 rounded-lg transition-colors"
+                          title="الانتقال لخلاص وصرف راتب العامل"
+                        >
+                          خلاص ➔
+                        </button>
                         <button
                           type="button"
                           onClick={(e) => {
@@ -1039,7 +1121,15 @@ export const StaffPayoutsModal: React.FC<StaffPayoutsModalProps> = ({
                     </div>
 
                     <div className="flex items-center justify-between pt-1 border-t border-slate-100 text-[10px] text-slate-600 font-medium">
-                      <span>عرض المعاملات والرواتب والسلفيات</span>
+                      <span className="flex items-center gap-1">
+                        <Calendar className="w-3 h-3 text-slate-400" />
+                        <span>
+                          آخر خلاص:{' '}
+                          <strong className="font-mono text-slate-800">
+                            {latestPayoutDate || 'لا يوجد بعد'}
+                          </strong>
+                        </span>
+                      </span>
                       <ChevronLeft className="w-3.5 h-3.5 group-hover:-translate-x-1 transition-transform" />
                     </div>
                   </div>
@@ -1052,11 +1142,91 @@ export const StaffPayoutsModal: React.FC<StaffPayoutsModalProps> = ({
       )}
 
       {activeTab === 'history' && (
-        <div className="space-y-2">
+        <div className="space-y-2.5">
+          {/* شريط التحكم في التاريخ لسجل خلاص العمال */}
+          <div className="bg-slate-50 p-2.5 rounded-2xl border border-slate-200 space-y-2">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="text-[11px] font-bold text-slate-700 flex items-center gap-1.5">
+                <Calendar className="w-3.5 h-3.5 text-emerald-600" />
+                <span>التحكم في تاريخ خلاص العمال:</span>
+              </span>
+              <div className="flex flex-wrap items-center gap-1">
+                {[
+                  { id: 'all', label: 'كل التواريخ' },
+                  { id: 'today', label: 'اليوم' },
+                  { id: 'yesterday', label: 'أمس' },
+                  { id: 'this_month', label: 'هذا الشهر' },
+                  { id: 'custom_month', label: 'شهر محدد' },
+                  { id: 'custom_day', label: 'يوم محدد' },
+                ].map(opt => (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    onClick={() => setHistoryDateMode(opt.id as typeof historyDateMode)}
+                    className={`px-2.5 py-1 rounded-lg text-[10px] font-bold border transition-all ${
+                      historyDateMode === opt.id
+                        ? 'bg-slate-900 text-white border-slate-900 shadow-2xs'
+                        : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-100'
+                    }`}
+                  >
+                    {opt.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            {historyDateMode === 'custom_day' && (
+              <div className="flex items-center gap-1.5 pt-1 border-t border-slate-200/70">
+                <span className="text-[10px] font-bold text-slate-600">اختر اليوم:</span>
+                <button
+                  type="button"
+                  onClick={() => setHistoryCustomDay(shiftDateStr(historyCustomDay || todayStr, -1))}
+                  className="p-1.5 bg-white hover:bg-slate-100 border border-slate-200 rounded-lg text-slate-700"
+                  title="اليوم السابق"
+                >
+                  <ChevronRight className="w-3.5 h-3.5" />
+                </button>
+                <input
+                  type="date"
+                  value={historyCustomDay}
+                  onChange={(e) => setHistoryCustomDay(e.target.value)}
+                  className="bg-white border border-slate-300 rounded-lg px-2.5 py-1 text-xs font-bold font-mono text-slate-900 focus:outline-none focus:border-slate-900"
+                />
+                <button
+                  type="button"
+                  onClick={() => setHistoryCustomDay(shiftDateStr(historyCustomDay || todayStr, 1))}
+                  className="p-1.5 bg-white hover:bg-slate-100 border border-slate-200 rounded-lg text-slate-700"
+                  title="اليوم التالي"
+                >
+                  <ChevronLeft className="w-3.5 h-3.5" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setHistoryCustomDay(todayStr)}
+                  className="px-2 py-1 bg-emerald-50 text-emerald-800 border border-emerald-200 rounded-lg text-[10px] font-bold hover:bg-emerald-100"
+                >
+                  اليوم
+                </button>
+              </div>
+            )}
+
+            {historyDateMode === 'custom_month' && (
+              <div className="flex items-center gap-1.5 pt-1 border-t border-slate-200/70">
+                <span className="text-[10px] font-bold text-slate-600">اختر الشهر:</span>
+                <input
+                  type="month"
+                  value={historyCustomMonth}
+                  onChange={(e) => setHistoryCustomMonth(e.target.value)}
+                  className="bg-white border border-slate-300 rounded-lg px-2.5 py-1 text-xs font-bold font-mono text-slate-900 focus:outline-none focus:border-slate-900"
+                />
+              </div>
+            )}
+          </div>
+
           <div className="flex justify-between items-center text-xs font-bold text-slate-500 pb-1 border-b border-slate-100">
             <span>
               سجل الرواتب والمدفوعات ({filteredPayouts.length}
-              {searchQuery.trim() ? ` من ${staffPayouts.length}` : ''})
+              {searchQuery.trim() || historyDateMode !== 'all' ? ` من ${staffPayouts.length}` : ''})
             </span>
             <div className="flex gap-2">
               <span>الصافي المدفوع: {hideFinances ? '••••' : `${totalPayouts.toLocaleString()} دج`}</span>
@@ -1068,14 +1238,15 @@ export const StaffPayoutsModal: React.FC<StaffPayoutsModalProps> = ({
 
           {filteredPayouts.length === 0 ? (
             <p className="text-xs text-slate-400 text-center py-6 bg-slate-50 rounded-xl border border-dashed border-slate-200">
-              {searchQuery.trim()
-                ? `لا توجد أي مدفوعات رواتب تطابق البحث «${searchQuery}» بالاسم أو رقم الهاتف.`
+              {searchQuery.trim() || historyDateMode !== 'all'
+                ? 'لا توجد أي مدفوعات رواتب مطابقة للتاريخ أو البحث المحدد.'
                 : 'لم يتم تسجيل أي مدفوعات رواتب بعد.'}
             </p>
           ) : (
             <div className="divide-y divide-slate-100 max-h-72 overflow-y-auto pr-1 bg-white border border-slate-200 rounded-xl">
               {filteredPayouts.map(p => {
                 const matchedMember = resolveStaffMember(p.staffId, p.name);
+                const payoutDay = (p.date || '').slice(0, 10);
 
                 return (
                   <div key={p.id} className="p-3 flex justify-between items-center text-xs hover:bg-slate-50/60 transition-colors">
@@ -1087,6 +1258,12 @@ export const StaffPayoutsModal: React.FC<StaffPayoutsModalProps> = ({
                     >
                       <div className="font-bold text-slate-800 group-hover:text-blue-600 transition-colors flex items-center gap-1.5 flex-wrap">
                         <span>{p.name}</span>
+                        {payoutDay && (
+                          <span className="inline-flex items-center gap-1 text-[10px] font-mono font-bold bg-slate-100 text-slate-800 border border-slate-200 px-2 py-0.5 rounded-md">
+                            <Calendar className="w-2.5 h-2.5 text-emerald-600" />
+                            {payoutDay}
+                          </span>
+                        )}
                         {matchedMember?.phone && (
                           <span className="text-[10px] font-mono font-semibold bg-slate-100 text-slate-600 px-1.5 py-0.5 rounded" dir="ltr">
                             {matchedMember.phone}
@@ -1107,7 +1284,7 @@ export const StaffPayoutsModal: React.FC<StaffPayoutsModalProps> = ({
                         )}
                       </div>
                       <div className="text-[10px] text-slate-400 mt-0.5">
-                        {p.type} • <span className="font-mono">{(p.date || '').slice(0, 10)}</span>
+                        {p.type}
                         {p.absencesCount ? ` • خصم ${p.absencesCount} يوم غياب` : ''}
                         {p.notes ? ` • ${p.notes}` : ''}
                       </div>
