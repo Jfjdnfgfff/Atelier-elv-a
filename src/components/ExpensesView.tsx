@@ -81,10 +81,20 @@ export const ExpensesView: React.FC<ExpensesViewProps> = React.memo(({
   onOpenSeamstressAccounts,
   generalFundBalance = 0
 }) => {
+  const todayLocal = useMemo(() => {
+    const now = new Date();
+    const y = now.getFullYear();
+    const m = String(now.getMonth() + 1).padStart(2, '0');
+    const d = String(now.getDate()).padStart(2, '0');
+    return `${y}-${m}-${d}`;
+  }, []);
+
   // Mode: 'supplier' (خلاص وشراء من المورد) vs 'general' (مصاريف عامة وتجهيزات)
   const [activeFormTab, setActiveFormTab] = useState<'supplier' | 'general'>('supplier');
   const [filterTab, setFilterTab] = useState<'all' | 'staff' | 'seamstresses' | 'suppliers' | 'general' | 'has_credit'>('all');
   const [selectedCategoryFilter, setSelectedCategoryFilter] = useState<string>('all');
+  const [expenseDateFilter, setExpenseDateFilter] = useState<'all' | 'today' | 'this_month' | 'custom'>('all');
+  const [customExpenseDate, setCustomExpenseDate] = useState<string>(todayLocal);
   const [search, setSearch] = useState('');
 
   // General Expense Form State
@@ -338,6 +348,10 @@ export const ExpensesView: React.FC<ExpensesViewProps> = React.memo(({
         }
       }
 
+      if (expenseDateFilter === 'today' && item.date !== todayLocal) return false;
+      if (expenseDateFilter === 'this_month' && item.date.slice(0, 7) !== todayLocal.slice(0, 7)) return false;
+      if (expenseDateFilter === 'custom' && customExpenseDate && item.date !== customExpenseDate) return false;
+
       if (search.trim()) {
         return matchesPersonQuery(search, {
           names: [item.searchText],
@@ -346,14 +360,14 @@ export const ExpensesView: React.FC<ExpensesViewProps> = React.memo(({
       }
       return true;
     });
-  }, [unifiedEntries, filterTab, selectedCategoryFilter, search]);
+  }, [unifiedEntries, filterTab, selectedCategoryFilter, expenseDateFilter, customExpenseDate, todayLocal, search]);
 
   const [currentPage, setCurrentPage] = useState(1);
   const PAGE_SIZE = 20;
 
   useEffect(() => {
     setCurrentPage(1);
-  }, [filterTab, selectedCategoryFilter, search]);
+  }, [filterTab, selectedCategoryFilter, expenseDateFilter, customExpenseDate, search]);
 
   const totalPages = Math.max(1, Math.ceil(filteredEntries.length / PAGE_SIZE));
   const paginatedEntries = useMemo(() => {
@@ -951,8 +965,8 @@ export const ExpensesView: React.FC<ExpensesViewProps> = React.memo(({
           </div>
         </div>
 
-        <div className="flex flex-col sm:flex-row gap-2">
-          <div className="relative flex-1">
+        <div className="flex flex-col sm:flex-row flex-wrap gap-2">
+          <div className="relative flex-1 min-w-[220px]">
             <input
               type="text"
               value={search}
@@ -962,7 +976,28 @@ export const ExpensesView: React.FC<ExpensesViewProps> = React.memo(({
             />
           </div>
 
-          <div className="sm:w-64">
+          <div className="flex items-center gap-1.5 flex-wrap">
+            <select
+              value={expenseDateFilter}
+              onChange={(e) => setExpenseDateFilter(e.target.value as typeof expenseDateFilter)}
+              className="bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 text-xs font-bold text-slate-800 focus:bg-white focus:outline-none focus:border-slate-400"
+            >
+              <option value="all">كل التواريخ</option>
+              <option value="today">دفعات اليوم ({todayLocal})</option>
+              <option value="this_month">هذا الشهر</option>
+              <option value="custom">تاريخ محدد...</option>
+            </select>
+            {expenseDateFilter === 'custom' && (
+              <input
+                type="date"
+                value={customExpenseDate}
+                onChange={(e) => setCustomExpenseDate(e.target.value)}
+                className="bg-white border border-slate-300 rounded-xl px-2.5 py-1.5 text-xs font-bold font-mono text-slate-900 focus:outline-none focus:border-slate-900"
+              />
+            )}
+          </div>
+
+          <div className="sm:w-60">
             <select
               value={selectedCategoryFilter}
               onChange={(e) => setSelectedCategoryFilter(e.target.value)}
